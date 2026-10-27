@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 `1.0.0+26.3`，M3 完成版）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.1.0+26.3`** —— M3 玩法闭环 + 2026-10-27 用户实测五条修复）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -155,6 +155,26 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-27（1.1.0，用户实测 5 条问题修复；dsh 接手首轮）**：
+  ZCode 交付 `1.0.0+26.3` 后由 dsh 接手维护，用户实测报 3 个失败项 + 2 个小问题，全部定位并修完：
+  ①**复活落点错**（`/multibody enable 3` 杀 m2、switch 两轮后 m2 与主视角都停在死亡点）——
+  `FakePlayerManager.reviveBody` 拿快照里的 `blockPosition()`（= **死亡地点**）当重生位。
+  修 = 用该身体的 `RespawnConfig` 走原版 `findRespawnPositionAndUseSpawnBlock(false, DO_NOTHING)`
+  解算站立位（床/重生锚/维度/被挡兜底全由原版判定），失败才退回快照坐标。
+  ②**残渣捡了没效果**（`/multibody revive off` 打死后捡回响碎片无变化；分身也能捡）——
+  `MultibodyEssence` 只有 `create/spawn`，**没有任何拾取结算调用点**（`isEssence/apply` 全库零引用）。
+  修 = 新 `mixinext.EssencePickup`（判定本体，mixin 包只能放 @Mixin 类）+ `MixinItemEntity` HEAD 接管
+  `playerTouch`：占位符丢弃、残渣只由**当前操控的身体**结算、非本会话/闲置分身碰到既不消失也不拾取。
+  ③**主视角死亡消耗份额**（用户定版：会话内所有身体等价，只有 revive=off 才消耗）——
+  `onOwnerRespawn` 原来"单向 possess 一具分身并 removeOne 它"，每死一次少一具身体。
+  修 = 改成**换身继续**：`swapPlayerState` 与下一具分身对调，**谁都不退场**（那具分身留在真身自己的
+  重生点上持有真身那份份额，轮转回到它即"轮回主视角"）；身体总数与份额总量恒定。
+  ④**revive 无法在会话外改** → 与 interval 同待遇：`MultibodySettings` 增 `revive` 键，
+  命令随时可写、enable 时读回、关会话落盘。
+  ⑤ 顺带：主视角重生后 `clampFood`（keepInventory=off 时原版给 20/20，超分过份身体的上限）。
+  新增踩坑：**Gradle daemon 会继承启动它的令牌** —— 受限令牌下 Java 的 `Files.isWritable`
+  对 workspace 全返回 false，`remapJar` 的 zipfs 判成只读 jar 直接失败（普通写文件却正常）。
+  解法 = 先 `gradle --stop` 再在完全权限下重建（daemon 复用旧令牌会一直失败）。
 - **2026-10-27（M3 编码完成，1.0.0 待实测——设计文档玩法闭环）**：
   - **死亡两路线**（会话级 `revive`，默认复活，`/multibody revive on|off` 只影响后续死亡）：
     R 复活 → 快照（份额/物品/经验/重生点/槽位）进 `revivings`，轮到它时 `reviveAndPossess`：
@@ -387,3 +407,6 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 4. [ ] M2c：移动驱动（重力/坠落，Carpet 式喂移动包 + teleport confirm 截获）
 5. [ ] M3：死亡两路线（复活/残渣实体）+ 下线/关服持久化 + playerdata 豁免 + 孤儿清理
 6. [ ] M4（可选）：客户端 companion（HUD/锁槽变灰）、假人 advancement 屏蔽
+7. [ ] **1.1.0 待用户实测**（2026-10-27 五条修复）：复活落点 / 残渣拾取生效 /
+   分身碰残渣不吞 / 主视角死亡换身不消耗份额 / revive 会话外可写
+8. [ ] 遗留：跨重启会话恢复（关服/下线的分身与待复活快照持久化）

@@ -33,6 +33,8 @@ public final class MultibodySessions {
             return;
         }
         session.mergeBack();
+        // 死亡路线当前值落盘为默认值（与 interval 同待遇：关会话后仍记得你选过什么）
+        MultibodySettings.putRevive(server, owner, session.revive());
         for (FakePlayerManager.FakeEntry e : session.fakes()) {
             FakePlayerManager.removeOne(server, e);
         }

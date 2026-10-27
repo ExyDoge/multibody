@@ -46,11 +46,17 @@ public final class MultibodyEssence {
         return custom != null && custom.matchedBy(MARKER);
     }
 
-    /** 拾取结算：全部 cap 永久 +残渣值（current 不动）；几何性质保证不突破原版默认 */
-    public static void apply(ServerPlayer picker, ItemStack stack) {
+    /**
+     * 拾取结算：全部 cap 永久 +残渣值，current 不动（DESIGN.md §7 N 路线）。
+     * current 不涨，但可能超过**新**上限的情况不存在（上限只增），故无需钳制血量；
+     * 背包容量增加后锁定区自动解锁由 MultibodyCapacity.enforce 完成。
+     *
+     * @return true = 结算成功（调用方应销毁残渣实体）
+     */
+    public static boolean apply(ServerPlayer picker, ItemStack stack) {
         CustomData custom = stack.get(DataComponents.CUSTOM_DATA);
         if (custom == null) {
-            return;
+            return false;
         }
         CompoundTag tag = custom.copyTag();
         // 26.3 CompoundTag 数值读取返回 Optional
@@ -60,11 +66,24 @@ public final class MultibodyEssence {
         addAttr(picker, Attributes.ENTITY_INTERACTION_RANGE, tag.getDouble("entityReach").orElse(0.0));
         MultibodyHunger.set(picker.getUUID(), MultibodyHunger.capOf(picker) + tag.getInt("hungerCap").orElse(1));
         MultibodyCapacity.set(picker.getUUID(), MultibodyCapacity.capOf(picker) + tag.getDouble("capacity").orElse(0.0));
+        // 格数上限涨了 → 立刻把锁定区的占位符撤掉（同一 tick 内看到新格位）
+        MultibodyCapacity.enforce(picker);
+        picker.sendSystemMessage(net.minecraft.network.chat.Component.literal(String.format(
+            "✦ 拾取属性残渣：生命上限 +%.1f / 饥饿上限 +%d / 背包格数 +%.1f",
+            tag.getDouble("maxHealth").orElse(0.0),
+            tag.getInt("hungerCap").orElse(0),
+            tag.getDouble("capacity").orElse(0.0))));
+        return true;
     }
 
     public static void spawn(ServerPlayer dead) {
         ItemStack stack = create(dead);
         dead.level().addFreshEntity(new ItemEntity(dead.level(), dead.getX(), dead.getY() + 0.5, dead.getZ(), stack));
+    }
+
+    /** 在指定世界/坐标生成残渣（主视角阵亡：落在死亡点而不是重生点） */
+    public static void dropAt(net.minecraft.server.level.ServerLevel level, net.minecraft.world.phys.Vec3 at, ItemStack stack) {
+        level.addFreshEntity(new ItemEntity(level, at.x, at.y + 0.5, at.z, stack));
     }
 
     private static double attr(ServerPlayer body, Holder<Attribute> attribute) {

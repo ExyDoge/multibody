@@ -147,17 +147,42 @@ public final class FakePlayerManager {
         return owner.position();
     }
 
-    /** 死亡路线 R：按快照在存档点重生分身（原 UUID/名字/份额/物品/重生点） */
+    /**
+     * 死亡路线 R：按快照在**它自己的存档点**重生分身（原 UUID/名字/份额/物品/重生点）。
+     *
+     * 1.0.0 的 bug：这里用的是快照里的 blockPosition（= 死亡地点）当重生位，
+     * 于是"复活"落在死亡点、真身 swap 过去也停在死亡点（用户实测复现）。
+     * 正确做法 = 用该身体的 RespawnConfig 走原版 findRespawnPositionAndUseSpawnBlock：
+     * 床 / 重生锚的站立位、被挡住时的 missingRespawnBlock 兜底全由原版判定，
+     * 维度也取自配置（存档点可能在别的维度）。
+     */
     public static FakeEntry reviveBody(ServerPlayer self, dev.lx.multibody.session.RevivingBody rb, MinecraftServer server) {
-        ServerLevel level = server.getLevel(rb.respawnDimension());
-        if (level == null) {
-            level = self.level();
-        }
+        ServerPlayer.RespawnConfig rc = rb.respawnConfig();
+        ServerLevel level = resolveLevel(server, rb, self);
         UUID uuid = rb.uuid();
         GameProfile profile = new GameProfile(uuid, rb.name(), copySkins(self.getGameProfile()));
         ServerPlayer fake = new ServerPlayer(server, level, profile, withMinimalViewDistance(self.clientInformation()));
-        net.minecraft.core.BlockPos rp = rb.respawnPos();
-        fake.absSnapTo(rp.getX() + 0.5, rp.getY() + 1.0, rp.getZ() + 0.5, self.getYRot(), self.getXRot());
+        // 先挂回它自己的床，再由原版解算站立位（不消耗重生锚电荷：假人复活不该吃主人的锚）
+        fake.setRespawnPosition(rc, false);
+        Vec3 spawn = null;
+        float yaw = self.getYRot(), pitch = self.getXRot();
+        try {
+            net.minecraft.world.level.portal.TeleportTransition tt =
+                fake.findRespawnPositionAndUseSpawnBlock(false, net.minecraft.world.level.portal.TeleportTransition.DO_NOTHING);
+            if (tt.newLevel() == level) {
+                spawn = tt.position();
+                yaw = tt.yRot();
+                pitch = tt.xRot();
+            }
+        } catch (Throwable t) {
+            Multibody.LOGGER.warn("[multibody] revive: respawn resolve failed, using snapshot pos", t);
+        }
+        if (spawn == null) {
+            // 床被拆 / 无重生点：退回快照记录的位置坐标
+            net.minecraft.core.BlockPos rp = rb.respawnPos();
+            spawn = new Vec3(rp.getX() + 0.5, rp.getY() + 1.0, rp.getZ() + 0.5);
+        }
+        fake.absSnapTo(spawn.x, spawn.y, spawn.z, yaw, pitch);
         MockConnection connection = new MockConnection();
         CommonListenerCookie cookie = CommonListenerCookie.createInitial(profile, false);
         server.getPlayerList().placeNewPlayer(connection, fake, cookie);
@@ -180,16 +205,25 @@ public final class FakePlayerManager {
             inv.setItem(i, rb.inventory().get(i).copy());
         }
         inv.setSelectedSlot(rb.selectedSlot());
-        fake.setRespawnPosition(rb.respawnConfig(), false);
         FAKE_UUIDS.add(uuid);
-        Multibody.LOGGER.info("[multibody] fake revived: slot={} uuid={} name={}", rb.slot(), uuid, rb.name());
+        Multibody.LOGGER.info("[multibody] fake revived: slot={} uuid={} name={} at=({}, {}, {})",
+            rb.slot(), uuid, rb.name(), fake.getX(), fake.getY(), fake.getZ());
         FakeEntry entry = new FakeEntry(fake, connection, rb.slot());
         ALL.add(entry);
         return entry;
     }
 
+    /** 快照里床所在维度优先；床被拆/维度没了退回主人当前维度 */
+    private static ServerLevel resolveLevel(MinecraftServer server, dev.lx.multibody.session.RevivingBody rb, ServerPlayer self) {
+        ServerPlayer.RespawnConfig rc = rb.respawnConfig();
+        net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dim =
+            rc != null ? rc.respawnData().dimension() : rb.respawnDimension();
+        ServerLevel level = server.getLevel(dim);
+        return level != null ? level : self.level();
+    }
+
     /** 名字 ≤16 字符、限 [A-Za-z0-9_]，真名 + _m<槽位> 后缀保证不与真玩家重名 */
-    private static String deriveName(String ownerName, int slot) {
+    public static String deriveName(String ownerName, int slot) {
         String suffix = "_m" + slot;
         String base = ownerName.length() + suffix.length() > 16
             ? ownerName.substring(0, 16 - suffix.length())

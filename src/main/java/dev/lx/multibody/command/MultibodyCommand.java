@@ -197,16 +197,23 @@ public final class MultibodyCommand {
         }
     }
 
-    /** 死亡路线切换（会话级）：on=复活（存档点待命）/ off=阵亡（残渣掉落）；只影响后续死亡 */
+    /**
+     * 死亡路线默认值：on=复活 / off=阵亡。
+     * 与 interval 同待遇——**随时可写**（无会话则存档，enable 时生效），
+     * 1.0.0 的 bug 是必须先有会话才能写，且关会话不落盘（用户 2026-10-27 指出）。
+     */
     private static int setRevive(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
-        MultibodySession session = sessionOf(ctx);
-        if (session == null) {
-            return 0;
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        boolean flag = ctx.getInput().trim().endsWith(" on");
+        MultibodySession session = MultibodySessions.get(player.getUUID());
+        if (session != null) {
+            session.setRevive(flag);
         }
-        boolean flag = Boolean.parseBoolean(ctx.getInput().endsWith(" on") ? "true" : "false");
-        session.setRevive(flag);
-        ctx.getSource().sendSuccess(() -> Component.literal("死亡路线：" + (flag ? "复活（轮到它时在存档点回归）" : "阵亡（掉落属性残渣，可拾取继承一半）")
-            + "（仅影响后续死亡）"), false);
+        MultibodySettings.putRevive(ctx.getSource().getServer(), player.getUUID(), flag);
+        final boolean applied = session != null;
+        ctx.getSource().sendSuccess(() -> Component.literal(
+            "死亡路线：" + (flag ? "复活（轮到它时在存档点回归）" : "阵亡（掉落属性残渣，可拾取继承一半）")
+                + (applied ? "（已生效，仅影响后续死亡）" : "（已保存，enable 时生效）")), false);
         return 1;
     }
 

@@ -28,6 +28,8 @@ public final class MultibodySettings {
     private static final Map<UUID, Integer> HUNGER = new HashMap<>();
     /** owner UUID -> 背包主栏容量（double） */
     private static final Map<UUID, Double> CAPACITY = new HashMap<>();
+    /** owner UUID -> 死亡路线默认值（true=复活 / false=阵亡）；无条目 = 复活 */
+    private static final Map<UUID, Boolean> REVIVE = new HashMap<>();
     private static Path file = null;
     private static boolean loaded = false;
 
@@ -76,11 +78,28 @@ public final class MultibodySettings {
         save();
     }
 
+    /** enable 时取回上次保存的死亡路线；从未改过则用默认（复活） */
+    public static boolean loadReviveOrDefault(MinecraftServer server, UUID owner, boolean fallback) {
+        open(server);
+        return REVIVE.getOrDefault(owner, fallback);
+    }
+
+    public static void putRevive(MinecraftServer server, UUID owner, boolean flag) {
+        open(server);
+        if (flag) {
+            REVIVE.remove(owner);
+        } else {
+            REVIVE.put(owner, false);
+        }
+        save();
+    }
+
     /** 换世界（单机新开一局 = 新 server 实例）时清缓存 */
     public static void reset() {
         INTERVALS.clear();
         HUNGER.clear();
         CAPACITY.clear();
+        REVIVE.clear();
         file = null;
         loaded = false;
     }
@@ -123,6 +142,13 @@ public final class MultibodySettings {
                         CAPACITY.put(UUID.fromString(e.getKey()), e.getValue().getAsDouble());
                     }
                 }
+                JsonObject revive = root.getAsJsonObject("revive");
+                if (revive != null) {
+                    // 只存 false（阵亡）；true 是默认值，不占条目
+                    for (Map.Entry<String, JsonElement> e : revive.entrySet()) {
+                        REVIVE.put(UUID.fromString(e.getKey()), e.getValue().getAsBoolean());
+                    }
+                }
             } else {
                 // 旧格式：整个 root 就是 intervals 平铺
                 for (Map.Entry<String, JsonElement> e : root.entrySet()) {
@@ -153,6 +179,11 @@ public final class MultibodySettings {
                 capacity.addProperty(e.getKey().toString(), e.getValue());
             }
             root.add("capacity", capacity);
+            JsonObject revive = new JsonObject();
+            for (Map.Entry<UUID, Boolean> e : REVIVE.entrySet()) {
+                revive.addProperty(e.getKey().toString(), e.getValue());
+            }
+            root.add("revive", revive);
             Files.createDirectories(file.getParent());
             Files.writeString(file, GSON.toJson(root), StandardCharsets.UTF_8);
         } catch (Exception ex) {

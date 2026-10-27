@@ -65,6 +65,9 @@ public final class MultibodySession {
         this.fakes.addAll(fakes);
         this.mode = mode;
         this.ticksUntilSwitch = mode.sample(self.getRandom());
+        // 死亡路线默认值按玩家持久化（与 interval 同待遇：会话关闭时写、enable 时读）
+        this.revive = MultibodySettings.loadReviveOrDefault(
+            self.level().getServer(), self.getUUID(), true);
         this.preMaxHealth = attrBase(self, Attributes.MAX_HEALTH);
         this.preSpeed = attrBase(self, Attributes.MOVEMENT_SPEED);
         this.preBlockReach = attrBase(self, Attributes.BLOCK_INTERACTION_RANGE);
@@ -392,7 +395,19 @@ public final class MultibodySession {
     }
 
     private RevivingBody snapshot(FakePlayerManager.FakeEntry e) {
-        ServerPlayer fake = e.player();
+        return snapshotBody(e.slot(), e.player(), e.player().getUUID(), e.player().getGameProfile().name());
+    }
+
+    /** 任意身体的份额快照（假人 / 主视角共用：所有身体等价，死亡结算同一套账） */
+    private RevivingBody snapshotBody(int slot, ServerPlayer fake) {
+        return snapshotBody(slot, fake, fake.getUUID(), fake.getGameProfile().name());
+    }
+
+    /**
+     * 份额快照。uuid/name 可显式指定：主视角槽位不能复用 owner UUID
+     * （真实玩家还占着它），要用槽 0 的确定性假人身份。
+     */
+    private RevivingBody snapshotBody(int slot, ServerPlayer fake, UUID uuid, String name) {
         Inventory inv = fake.getInventory();
         List<ItemStack> items = new ArrayList<>();
         for (int i = 0; i < inv.getContainerSize(); i++) {
@@ -400,7 +415,7 @@ public final class MultibodySession {
             items.add(MultibodyCapacity.isPlaceholder(s) ? ItemStack.EMPTY : s.copy());
         }
         return new RevivingBody(
-            e.slot(), fake.getUUID(), fake.getGameProfile().name(),
+            slot, uuid, name,
             items, inv.getSelectedSlot(),
             fake.experienceLevel, fake.experienceProgress, fake.totalExperience,
             attrBase(fake, Attributes.MAX_HEALTH), attrBase(fake, Attributes.MOVEMENT_SPEED),
@@ -563,10 +578,25 @@ public final class MultibodySession {
         MultibodyFall.swap(a.getUUID(), b.getUUID());
     }
 
-    /** 真身死亡重生后：清死尸条目 → 单向占据下一具活分身（死亡身体份额随新鲜默认状态蒸发） */
+    /**
+     * 真身死亡重生后：**换一具身体继续**（不是原地重生，也不是销毁一具分身）。
+     *
+     * 用户 2026-10-27 定版：会话内所有身体完全等价，不分主次——
+     * 「主视角死亡 = 这具身体死了，灵魂换到下一具」，与闲置分身死亡同权；
+     * 只有 revive=off（阵亡路线）时死亡才消耗份额。
+     *
+     * 1.0.0 的 bug：这里走"单向占据一具分身并销毁它"，每死一次就少一具身体 = 凭空吃掉一份份额。
+     *
+     * 正确做法 = 与普通切换同一套灵魂互换，但**谁都不退场**：
+     * swapPlayerState 把位置/血/背包/属性基值/重生点整体对调，
+     * 于是真身接管了那具分身，而那具分身留在**真身自己的重生点**上、持有真身那份份额——
+     * 它就是"主视角那具身体"。轮转回到它时再换回去 = 玩家体感「轮回主视角复活」。
+     * 身体总数恒定，份额总量守恒。
+     */
     public void onOwnerRespawn(ServerPlayer newSelf) {
         this.self = newSelf;
         MinecraftServer server = newSelf.level().getServer();
+        // 死亡瞬间还挂着的分身条目：实体已死/已移除 → 走各自的死亡路线结算
         Iterator<FakePlayerManager.FakeEntry> it = fakes.iterator();
         while (it.hasNext()) {
             FakePlayerManager.FakeEntry e = it.next();
@@ -576,14 +606,8 @@ public final class MultibodySession {
                 FakePlayerManager.removeOne(server, e);
             }
         }
-        if (fakes.isEmpty()) {
-            if (!revivings.isEmpty()) {
-                // 还有待复活分身：重生后直接复活占据（不算 game over）
-                reviveAndPossess(revivings.get(0));
-                rearm();
-                return;
-            }
-            // 全灭 game over：你的份额随你的死亡消失 → 新生重置原版默认
+        // 双空 = 全灭 game over（与 tick 里的判定同语义，这里补一次立即收口）
+        if (fakes.isEmpty() && revivings.isEmpty()) {
             MultibodySessions.removeQuietly(newSelf.getUUID());
             MultibodySession.applyVanillaDefaults(newSelf);
             MultibodyHunger.clear(newSelf.getUUID());
@@ -593,20 +617,54 @@ public final class MultibodySession {
             newSelf.sendSystemMessage(Component.literal("⚠ 多身会话已关闭（全部身体阵亡）——属性、饥饿上限与背包容量已恢复原版默认"));
             return;
         }
-        cursor = (cursor + 1) % fakes.size();
-        possess(fakes.get(cursor), server);
+        // 阵亡路线：残渣按**死亡前份额**先造好（此刻 newSelf 的 cap 还是死亡前的值），
+        // 换身之后再折半那具被留下的身体。
+        ItemStack essence = revive ? null : MultibodyEssence.create(newSelf);
+        net.minecraft.core.GlobalPos deathPos = newSelf.getLastDeathLocation().orElse(null);
+
+        // 活分身全灭、只剩待复活槽：先把第一具在存档点叫回来，凑出可换的对象（不丢份额）
+        if (fakes.isEmpty()) {
+            fakes.add(FakePlayerManager.reviveBody(self, revivings.remove(0), server));
+        }
+
+        FakePlayerManager.FakeEntry target = fakes.get(Math.floorMod(cursor + 1, fakes.size()));
+        cursor = fakes.indexOf(target);
+        finishActiveBody();
+        swapPlayerState(self, target.player());
+        // ★ 这里**不** removeOne：target 现在就是"主视角那具身体"，留在自己的重生点上待轮转
+
+        if (essence != null) {
+            // 阵亡路线：主视角的死**要**消耗份额（用户定版：只有 off 才消耗）
+            halveBody(target.player());
+            net.minecraft.server.level.ServerLevel dropLevel = deathPos == null
+                ? newSelf.level()
+                : server.getLevel(deathPos.dimension());
+            if (dropLevel == null) {
+                dropLevel = newSelf.level();
+            }
+            Vec3 at = deathPos == null ? newSelf.position() : Vec3.atCenterOf(deathPos.pos());
+            MultibodyEssence.dropAt(dropLevel, at, essence);
+            newSelf.sendSystemMessage(Component.literal("⚠ 主视角阵亡——份额的一半凝成属性残渣，留在死亡点"));
+        }
+        // 原版重生在 keepInventory=off 时给的是新鲜默认状态（foodData 20/20），
+        // 对分过份的身体来说 20 已超上限 → 钳制。
+        clampFood(self);
+        clampFood(target.player());
+        MultibodyCapacity.enforce(self);
+        MultibodyCapacity.enforce(target.player());
+        self.sendOverlayMessage(Component.literal("→ 身体已死，换到下一具（原身体留在你的重生点）"));
         rearm();
     }
 
-    /** 单向占据（主视角死亡后的重生路径）：真身收编分身状态，分身实体连同重生时的新鲜默认状态一起退场 */
-    private void possess(FakePlayerManager.FakeEntry entry, MinecraftServer server) {
-        finishActiveBody();
-        swapPlayerState(self, entry.player());
-        fakes.remove(entry);
-        FakePlayerManager.forget(entry);
-        FakePlayerManager.removeOne(server, entry);
-        self.level().playSound(null, self.getX(), self.getY(), self.getZ(),
-            SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 1.0f, 1.0f);
-        self.sendOverlayMessage(Component.literal("→ 已占据分身（死亡份额已消耗）"));
+    /** 份额折半（阵亡路线的主视角死亡结算；与闲置分身阵亡同一套账） */
+    private static void halveBody(ServerPlayer body) {
+        setAttrBase(body, Attributes.MAX_HEALTH, attrBase(body, Attributes.MAX_HEALTH) / 2.0);
+        setAttrBase(body, Attributes.MOVEMENT_SPEED, attrBase(body, Attributes.MOVEMENT_SPEED) / 2.0);
+        setAttrBase(body, Attributes.BLOCK_INTERACTION_RANGE, attrBase(body, Attributes.BLOCK_INTERACTION_RANGE) / 2.0);
+        setAttrBase(body, Attributes.ENTITY_INTERACTION_RANGE, attrBase(body, Attributes.ENTITY_INTERACTION_RANGE) / 2.0);
+        body.setHealth((float) Math.min(body.getHealth(), body.getMaxHealth()));
+        MultibodyHunger.set(body.getUUID(), Math.max(1, MultibodyHunger.capOf(body) / 2));
+        MultibodyCapacity.set(body.getUUID(), MultibodyCapacity.capOf(body) / 2.0);
     }
 }
+
