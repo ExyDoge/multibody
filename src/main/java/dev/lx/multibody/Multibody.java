@@ -8,6 +8,7 @@ import dev.lx.multibody.session.MultibodySessions;
 import dev.lx.multibody.session.MultibodySettings;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -28,10 +29,14 @@ public class Multibody implements ModInitializer {
         ServerTickEvents.END_SERVER_TICK.register(MultibodySessions::tickAll);
         ServerTickEvents.END_SERVER_TICK.register(MultibodyCapacity::tickAll);
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            // 逐会话走 disable 同款回收（mergeBack → 真身带合并态存盘），再兜底清扫漏网假人
+            MultibodySessions.closeAll(server);
             FakePlayerManager.shutdown(server);
-            MultibodySessions.clear();
             MultibodySettings.reset();
         });
+        // owner 中途退出世界：会话完整回收（合并回真身后随原版存盘），不留悬空引用
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
+            MultibodySessions.onOwnerDisconnect(handler.player.getUUID(), server));
         ServerPlayerEvents.AFTER_RESPAWN.register(MultibodySessions::handleRespawn);
         // 受伤救场（玩法 1）：闲置分身受伤 → 控制权跳过去（致死/被格挡/零伤不触发）
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamage, damageTaken, blocked) -> {

@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.1.2+26.3`** —— M3 玩法闭环 + 实测轮 1/2 根因修复 + 残渣认主）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.1.3+26.3`** —— 玩法闭环 + 维护波修复 + 关服/下线完整回收）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -155,6 +155,15 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-28（1.1.3，关服/下线掉数据修复）**：1.1.2 验收通过（会话外残渣认主 +
+  cap 封顶两项全过）。DSH 维护会话对照 DESIGN.md 盘出剩余功能清单（已落进下方待办），
+  其头号问题坐实：**SERVER_STOPPING 先移除假人再 `clear()` 会话、没走 `mergeBack()`**
+  → 真身带着分份后的属性上限存盘；owner 中途退出世界则完全没处理，会话留悬空引用。
+  修 = 两条路径都汇到 disable 同款的 `MultibodySessions.remove()`（mergeBack → 持久化 →
+  逐个拆假人）：`closeAll()` 关服逐会话完整回收（`FakePlayerManager.shutdown()` 降级为
+  漏网清扫）；`ServerPlayConnectionEvents.DISCONNECT` 上 owner 掉线自动 disable
+  （§9 快照挂起落地前的保守语义：退出即关会话、属性不丢）。查不到 UUID 直接 no-op，
+  假人路径误触发也无害。
 - **2026-10-27（1.1.2，残渣拾取规则修正）**：实测五项全过后，用户提了个体验问题——
   **会话结束后残渣躺在地上捡不起来**。根因：`EssencePickup` 只认「主人当前有会话」，
   会话一关就永久锁死。（设计文档原写"会话关闭时按消失处理"，但代码既没消失也捡不起来。）
@@ -426,21 +435,23 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 - **2026-10-24（设计定版 v1.3）**：DESIGN.md 三轮迭代定版（真身换魂 / cap 统一继承 /
   受伤救场 / 死亡复活-阵亡残渣 / 饥饿比例门槛+绝对池子）。
 
-## 待办
+## 待办（2026-10-28 重整，承接 DSH 维护会话的剩余功能清单）
 
-1. [x] M1 实测（0.1.2，5/5 通过）
-2. [x] **M2a 实测**（0.2.0–0.2.4，6/6 + 修复轮全过）：enable（生存模式）→ 计时自动轮转（15s + 预警）→
-   切换后血量/背包/位置互换正确 → interval random → switch 手动 →
-   双层皮肤出现 → 假人死亡退出轮转 → 真身死亡重生后自动占据分身 → disable 干净
-3. [x] M2b 实测（0.3–0.6.3 多轮全过）：cap 均分体系（生命/饥饿比例门槛/格数/属性基值）+ 重生点互换 + 受伤救场
-4. [x] M2c 实测（0.9.0 全过）：移动驱动（重力/坠落伤害 mod 峰值自管/击退继承；
-   方案 = @WrapOperation 跳过 tickPlayer 位置回滚，Carpet 式喂移动包 0.7.x 已废弃）
-5. [x] M3 死亡两路线实测（1.1.1 五项覆盖：复活落点 / 残渣拾取 / 分身碰残渣不吞 /
-   主视角死亡不消耗份额 / revive 持久化）；下线/关服持久化 + playerdata 豁免 +
-   孤儿清理 → 并入第 9 条遗留
-6. [ ] M4（可选）：客户端 companion（HUD/锁槽变灰）、假人 advancement 屏蔽
-7. [x] **1.1.1 实测五项全过**（2026-10-27）：复活落点 / 残渣拾取 / 分身碰残渣不吞 /
-   主视角死亡不消耗份额 / revive 会话外可写
-8. [ ] **1.1.2 待实测**：会话结束后本人仍能捡起地上的残渣（认主）；
-   每项 cap 封顶原版默认值（超出部分丢弃）
-9. [ ] 遗留：跨重启会话恢复（关服/下线的分身与待复活快照持久化）
+已闭环（明细见进展区，不占编号）：M1（0.1.2，5/5）/ M2a（0.2.0–0.2.4，6/6 + 修复轮）/
+M2b（0.3–0.6.3 多轮）/ M2c（0.9.0，@WrapOperation 跳过位置回滚，喂包方案已废弃）/
+M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.2 维护修复与验收（2026-10-28 全过）。
+以下按优先级：
+
+1. **§9 持久化完全体**：下线挂起 / 关服恢复（PersistentState 快照，重进世界 / 重启后恢复会话）。
+   1.1.3 已做保守版：下线/关服 = 自动 disable（mergeBack 回真身不丢档），但会话本身不恢复
+2. **§8 命令**：`/multibody count <n>`——回收后重摊分（现只能 disable 再 enable）
+3. **§8 命令**：`/multibody damagepull on|off`——救场现写死常开、抑制写死 4 秒
+4. **§8 配置**：`config/multibody.json`（12 个配置项集中管理，现散在命令与世界根 JSON）
+5. **§5 玩法**：random_order 随机切换顺序（现只有固定轮转）
+6. **§3 玩法**：split_attributes 可选属性池（攻击力/攻速/跳跃/挖掘速度/step_height/
+   安全坠落/sneak + gravity·scale 彩蛋）
+7. **§3 机制**：attribute_floors 可配（现硬编码 4 个保底值）
+8. **§6/§7 边界**：idle_hunger / show_in_tab / warn_phantom /
+   essence_despawn_sec（残渣消失时间可配，现吃原版 5 分钟）/ 睡觉「假人视作已睡」跳夜
+9. **M4 客户端**（可选）：companion（HUD 血条/倒计时/快捷键）+ 锁槽 UI（占位符变灰，
+   现屏障图标替代）+ 假人 advancement 屏蔽

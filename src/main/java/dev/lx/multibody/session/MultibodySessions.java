@@ -1,5 +1,6 @@
 package dev.lx.multibody.session;
 
+import dev.lx.multibody.Multibody;
 import dev.lx.multibody.fake.FakePlayerManager;
 import net.minecraft.server.MinecraftServer;
 
@@ -43,6 +44,32 @@ public final class MultibodySessions {
     /** 会话登记清除（不合并、不拆分身——全灭 game over 路径用） */
     public static void removeQuietly(UUID owner) {
         SESSIONS.remove(owner);
+    }
+
+    /** owner 掉线/退世界：按 disable 语义完整回收（mergeBack 合并回真身后随原版存盘），不留悬空引用 */
+    public static void onOwnerDisconnect(UUID owner, MinecraftServer server) {
+        if (!SESSIONS.containsKey(owner)) {
+            return;
+        }
+        try {
+            remove(owner, server);
+        } catch (Throwable t) {
+            Multibody.LOGGER.error("[multibody] session close on owner disconnect failed: {}", owner, t);
+            removeQuietly(owner);
+        }
+    }
+
+    /** 关服：逐会话走 disable 同款完整回收（旧 clear() 直接丢会话 → 真身带着分份 cap 存盘掉数据），再清注册表 */
+    public static void closeAll(MinecraftServer server) {
+        for (UUID owner : List.copyOf(SESSIONS.keySet())) {
+            try {
+                remove(owner, server);
+            } catch (Throwable t) {
+                Multibody.LOGGER.error("[multibody] session close on server stop failed: {}", owner, t);
+                SESSIONS.remove(owner);
+            }
+        }
+        clear();
     }
 
     /** 按假人实体反查所属会话（受伤救场用） */
