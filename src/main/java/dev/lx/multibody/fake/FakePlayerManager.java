@@ -247,6 +247,26 @@ public final class FakePlayerManager {
         return new PropertyMap(delegate);
     }
 
+    /**
+     * 假人位置被外部改写后（灵魂互换的 absSnapTo）对齐内部状态：
+     * 丢掉滞留传送包（否则下一 tick 代发 accept 会把它搬回旧坐标）+ 重置移动校验基准。
+     * 非假人调用是 no-op。
+     */
+    public static void syncPositionAfterSnap(ServerPlayer player) {
+        for (FakeEntry e : ALL) {
+            if (e.player() == player) {
+                // ①丢掉滞留包（placeNewPlayer 那个指向复活点、方向已错的传送）
+                e.connection().clearPendingTeleports();
+                player.connection.resetPosition();
+                // ②按当前位置补发一个**坐标正确**的传送包，让 handler 的
+                //   awaitingPositionFromClient 与队列回到一致状态（下 tick accept 即原地确认）。
+                player.connection.teleport(player.getX(), player.getY(), player.getZ(),
+                    player.getYRot(), player.getXRot());
+                return;
+            }
+        }
+    }
+
     /** 仅从注册表摘除（实体拆除由调用方负责） */
     public static void forget(FakeEntry e) {
         ALL.remove(e);

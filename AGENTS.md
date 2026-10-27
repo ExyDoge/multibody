@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.1.0+26.3`** —— M3 玩法闭环 + 2026-10-27 用户实测五条修复）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.1.1+26.3`** —— M3 玩法闭环 + 实测轮 1/2 的根因修复）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -155,6 +155,25 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-27（1.1.1，实测轮 2：三处根因修复）**：1.1.0 实测 ①③ 仍失败，
+  定位到**两个真根因**（都不是"改动没生效"，而是早先埋的坑）：
+  - 🔴 **占位符标记是空标签**（`MultibodyCapacity.MARKER = new CompoundTag()`）——
+    `CustomData.matchedBy` 是**子集匹配**，空标签是任何标签的子集，于是**任意带
+    CUSTOM_DATA 的物品都被认成占位符**。后果：属性残渣（自带 CUSTOM_DATA）一被
+    碰到就走 `entity.discard()`（用户实测 ②"捡了没效果"、③"碰一下就消失"），
+    且 `enforce` 会清掉背包里任何带自定义数据的物品（**隐性数据丢失**）。
+    修 = 标记写入真实键 `multibody_placeholder:true`；旧占位符按「屏障 + 空 CUSTOM_DATA」
+    窄形态兼容。
+  - 🔴 **滞留传送包把复活的身体拽回去**（用户 ①：m2 和主视角都停在存档点）——
+    `placeNewPlayer` 会发一个"传送到当前位"的包，我们每 tick 代发 accept，
+    而 accept 走 `handlePlayerPositionChange` 把玩家**搬到包里的坐标**。
+    `reviveAndPossess` 里 `swapPlayerState` 刚用 absSnapTo 把假人挪走，
+    下一 tick 这个滞留包又把它拽回复活点。修 = `FakePlayerManager.syncPositionAfterSnap`：
+    清空待处理传送 + resetPosition + 按**当前位置**补发一个正确包，
+    在 `swapPlayerState` 的假人一侧调用。
+  - **阵亡路线没真消耗份额**（用户额外报告）：1.1.0 只把换下来的身体"折半后留下"，
+    等于份额一点没少。修 = 与闲置分身阵亡同语义——那具身体**整具移出轮转**（removeOne），
+    死亡前份额折半凝成残渣留在死亡点。
 - **2026-10-27（1.1.0，用户实测 5 条问题修复；dsh 接手首轮）**：
   ZCode 交付 `1.0.0+26.3` 后由 dsh 接手维护，用户实测报 3 个失败项 + 2 个小问题，全部定位并修完：
   ①**复活落点错**（`/multibody enable 3` 杀 m2、switch 两轮后 m2 与主视角都停在死亡点）——
@@ -407,6 +426,7 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 4. [ ] M2c：移动驱动（重力/坠落，Carpet 式喂移动包 + teleport confirm 截获）
 5. [ ] M3：死亡两路线（复活/残渣实体）+ 下线/关服持久化 + playerdata 豁免 + 孤儿清理
 6. [ ] M4（可选）：客户端 companion（HUD/锁槽变灰）、假人 advancement 屏蔽
-7. [ ] **1.1.0 待用户实测**（2026-10-27 五条修复）：复活落点 / 残渣拾取生效 /
-   分身碰残渣不吞 / 主视角死亡换身不消耗份额 / revive 会话外可写
+7. [ ] **1.1.1 待用户实测**（2026-10-27 实测轮 2）：①复活时假人应留在主视角原位、
+   不要被拽回存档点；②③残渣捡起应生效、分身碰到不消失；⑤revive off 主视角死亡应真消耗份额
+   （换下来的身体消散 + 残渣落地）
 8. [ ] 遗留：跨重启会话恢复（关服/下线的分身与待复活快照持久化）

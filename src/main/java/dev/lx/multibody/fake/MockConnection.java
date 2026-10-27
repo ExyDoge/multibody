@@ -52,6 +52,17 @@ public final class MockConnection extends Connection {
         return this.teleports.poll();
     }
 
+    /**
+     * 丢弃尚未处理的传送包。
+     * 为什么需要：placeNewPlayer 会发一个「传送到当前位」的包，我们每 tick 代发 accept，
+     * 而 accept 会走 handlePlayerPositionChange 把玩家**搬回包里的坐标**。
+     * 复活/换身之后我们已用 absSnapTo 把假人挪到别处，这个滞留包会在下一 tick 把它拽回去
+     * （用户实测 ①：m2 和主视角都停在存档点上）。
+     */
+    public void clearPendingTeleports() {
+        this.teleports.clear();
+    }
+
     @Override
     public boolean isConnected() {
         return !this.disconnected;

@@ -480,6 +480,10 @@ public final class MultibodySession {
         float aYaw = a.getYRot(), aPitch = a.getXRot();
         a.connection.teleport(b.getX(), b.getY(), b.getZ(), b.getYRot(), b.getXRot());
         b.absSnapTo(ax, ay, az, aYaw, aPitch);
+        // 假人一侧：丢掉滞留传送包并重置校验基准。
+        // 不做的话下一 tick 代发 accept 会把按旧包（复活点坐标）把它搬回去——
+        // 用户实测 ①：m2 和主视角都停在存档点上。
+        FakePlayerManager.syncPositionAfterSnap(b);
 
         // 属性基值互换（cap 跟身体走：假人身上存的就是它那份，真身每次重写）
         swapAttrBase(a, b, Attributes.MAX_HEALTH);
@@ -634,8 +638,13 @@ public final class MultibodySession {
         // ★ 这里**不** removeOne：target 现在就是"主视角那具身体"，留在自己的重生点上待轮转
 
         if (essence != null) {
-            // 阵亡路线：主视角的死**要**消耗份额（用户定版：只有 off 才消耗）
-            halveBody(target.player());
+            // 阵亡路线：主视角的死**要**消耗份额（用户定版：只有 off 才消耗）。
+            // 语义与闲置分身阵亡一致 —— 那具身体**整具消失**，它的 cap 折半凝成残渣：
+            // 一半可拾回、一半真损失。换身后 target 实体正持有死亡前那具身体的份额，
+            // 所以把它移出轮转（而不是像 1.1.0 那样「折半后留下」——那等于一点没消耗）。
+            fakes.remove(target);
+            FakePlayerManager.forget(target);
+            FakePlayerManager.removeOne(server, target);
             net.minecraft.server.level.ServerLevel dropLevel = deathPos == null
                 ? newSelf.level()
                 : server.getLevel(deathPos.dimension());
@@ -644,27 +653,21 @@ public final class MultibodySession {
             }
             Vec3 at = deathPos == null ? newSelf.position() : Vec3.atCenterOf(deathPos.pos());
             MultibodyEssence.dropAt(dropLevel, at, essence);
-            newSelf.sendSystemMessage(Component.literal("⚠ 主视角阵亡——份额的一半凝成属性残渣，留在死亡点"));
+            newSelf.sendSystemMessage(Component.literal("⚠ 主视角阵亡——身体消散，份额的一半凝成属性残渣留在死亡点"));
         }
         // 原版重生在 keepInventory=off 时给的是新鲜默认状态（foodData 20/20），
         // 对分过份的身体来说 20 已超上限 → 钳制。
         clampFood(self);
-        clampFood(target.player());
         MultibodyCapacity.enforce(self);
-        MultibodyCapacity.enforce(target.player());
-        self.sendOverlayMessage(Component.literal("→ 身体已死，换到下一具（原身体留在你的重生点）"));
+        if (essence == null) {
+            // 复活路线：那具被换下来的身体还在轮转里（它就是「主视角那具身体」）
+            clampFood(target.player());
+            MultibodyCapacity.enforce(target.player());
+            self.sendOverlayMessage(Component.literal("→ 身体已死，换到下一具（原身体留在你的重生点）"));
+        } else {
+            self.sendOverlayMessage(Component.literal("→ 身体已死，换到下一具（阵亡路线：原身体消散）"));
+        }
         rearm();
-    }
-
-    /** 份额折半（阵亡路线的主视角死亡结算；与闲置分身阵亡同一套账） */
-    private static void halveBody(ServerPlayer body) {
-        setAttrBase(body, Attributes.MAX_HEALTH, attrBase(body, Attributes.MAX_HEALTH) / 2.0);
-        setAttrBase(body, Attributes.MOVEMENT_SPEED, attrBase(body, Attributes.MOVEMENT_SPEED) / 2.0);
-        setAttrBase(body, Attributes.BLOCK_INTERACTION_RANGE, attrBase(body, Attributes.BLOCK_INTERACTION_RANGE) / 2.0);
-        setAttrBase(body, Attributes.ENTITY_INTERACTION_RANGE, attrBase(body, Attributes.ENTITY_INTERACTION_RANGE) / 2.0);
-        body.setHealth((float) Math.min(body.getHealth(), body.getMaxHealth()));
-        MultibodyHunger.set(body.getUUID(), Math.max(1, MultibodyHunger.capOf(body) / 2));
-        MultibodyCapacity.set(body.getUUID(), MultibodyCapacity.capOf(body) / 2.0);
     }
 }
 

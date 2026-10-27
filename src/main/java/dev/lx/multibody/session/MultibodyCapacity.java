@@ -33,10 +33,23 @@ public final class MultibodyCapacity {
     private static final double DEFAULT_CAPACITY = 36.0;
     private static final Map<UUID, Double> CAPS = new HashMap<>();
     /** 占位符识别标记（matchedBy 子集匹配）——必须在 PLACEHOLDER 之前初始化 */
-    private static final CompoundTag MARKER = new CompoundTag();
+    private static final CompoundTag MARKER = createMarker();
     private static final ItemStack PLACEHOLDER = createPlaceholder();
 
     private MultibodyCapacity() {}
+
+    /**
+     * ⚠️ 1.1.0 的严重 bug：这个标记原本是空标签。
+     * matchedBy 是**子集匹配**——空标签是任何标签的子集，于是**任意带 CUSTOM_DATA 的物品
+     * 都被认成占位符**：① 属性残渣（自带 CUSTOM_DATA）一被碰到就当占位符 discard
+     * （用户实测「残渣消失 / 捡了没效果」）；② enforce 会清掉背包里任何带自定义数据的物品。
+     * 修 = 给标记一个真实键。
+     */
+    private static CompoundTag createMarker() {
+        CompoundTag tag = new CompoundTag();
+        tag.putBoolean("multibody_placeholder", true);
+        return tag;
+    }
 
     private static ItemStack createPlaceholder() {
         ItemStack stack = new ItemStack(Items.BARRIER);
@@ -49,7 +62,15 @@ public final class MultibodyCapacity {
             return false;
         }
         CustomData custom = stack.get(DataComponents.CUSTOM_DATA);
-        return custom != null && custom.matchedBy(MARKER);
+        if (custom == null) {
+            return false;
+        }
+        if (custom.matchedBy(MARKER)) {
+            return true;
+        }
+        // 兼容 1.1.0 及更早写进存档的旧占位符（当时标记是空标签）：
+        // 只认「屏障 + 空 CUSTOM_DATA」这一种形态，范围够窄，不会误伤别的物品。
+        return stack.is(Items.BARRIER) && custom.copyTag().isEmpty();
     }
 
     /** 主栏可用格数（floor） */
