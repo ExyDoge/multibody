@@ -8,9 +8,15 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 
+import java.util.UUID;
+
 /**
- * 掉落实体的两道闸的判定本体（mixin 包只能放 @Mixin 类，逻辑放这里）：
- * 占位符 → 丢弃；属性残渣 → 只由当前操控的身体拾取并结算。
+ * 掉落实体的两道闸（mixin 包只能放 @Mixin 类，判定本体放这里）：
+ * 占位符 → 丢弃；属性残渣 → 只由**它的主人**拾取并结算。
+ *
+ * <p>2026-10-27 用户实测后修正：原来要求"主人当前有会话"，
+ * 会话一关残渣就永远躺在地上捡不起来。改成认主（tag 里的 owner UUID），
+ * 有会话没会话都能捡；闲置分身 / 其他玩家碰到既不拾取也不消失。
  */
 public final class EssencePickup {
     private EssencePickup() {}
@@ -28,8 +34,16 @@ public final class EssencePickup {
             return false;
         }
         // 残渣：一律不从原版拾取路径走（原版会当成普通回响碎片塞进背包）
-        if (!(player instanceof ServerPlayer picker) || !MultibodySessions.has(picker.getUUID())) {
-            return true; // 闲置分身 / 非本会话玩家：残渣留在地上，不消失
+        if (!(player instanceof ServerPlayer picker)) {
+            return true;
+        }
+        UUID owner = MultibodyEssence.ownerOf(stack);
+        boolean isOwner = owner != null
+            ? owner.equals(picker.getUUID())
+            // 旧版残渣没有 owner 字段：退化为"只有本会话主视角能捡"，避免被闲置分身误吞
+            : MultibodySessions.has(picker.getUUID());
+        if (!isOwner) {
+            return true; // 不是主人 / 闲置分身：残渣留在地上，不消失
         }
         if (MultibodyEssence.apply(picker, stack)) {
             entity.discard();

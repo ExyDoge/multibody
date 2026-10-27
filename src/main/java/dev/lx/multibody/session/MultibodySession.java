@@ -112,7 +112,7 @@ public final class MultibodySession {
                     self.sendSystemMessage(Component.literal("⚠ 分身死亡——轮到它时将在存档点复活"));
                 } else {
                     // 路线 N：属性残渣掉落在死亡地点（拾取继承一半 cap）
-                    MultibodyEssence.spawn(e.player());
+                    MultibodyEssence.spawn(e.player(), self.getUUID());
                     self.sendSystemMessage(Component.literal("⚠ 分身阵亡——属性残渣已掉落（其饥饿份额随之消失）"));
                 }
                 FakePlayerManager.removeOne(server, e);
@@ -623,7 +623,7 @@ public final class MultibodySession {
         }
         // 阵亡路线：残渣按**死亡前份额**先造好（此刻 newSelf 的 cap 还是死亡前的值），
         // 换身之后再折半那具被留下的身体。
-        ItemStack essence = revive ? null : MultibodyEssence.create(newSelf);
+        ItemStack essence = revive ? null : MultibodyEssence.create(newSelf, newSelf.getUUID());
         net.minecraft.core.GlobalPos deathPos = newSelf.getLastDeathLocation().orElse(null);
 
         // 活分身全灭、只剩待复活槽：先把第一具在存档点叫回来，凑出可换的对象（不丢份额）
