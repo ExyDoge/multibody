@@ -1,0 +1,279 @@
+package dev.lx.multibody.fake;
+
+import com.google.common.collect.HashMultimap;
+import com.mojang.authlib.GameProfile;
+import com.mojang.authlib.properties.Property;
+import com.mojang.authlib.properties.PropertyMap;
+import dev.lx.multibody.Multibody;
+import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ClientInformation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.PositionMoveRotation;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * 假人实体生命周期：创建 / 驱动 / 移除（会话与玩法逻辑在 session 包）。
+ *
+ * 创建 = new ServerPlayer + MockConnection + placeNewPlayer（原版完整入场流程：
+ * handler 装配、tab 列表广播、tracker 入场、实体入世界）。
+ * 驱动 = 每 tick 手动 fake.connection.tick()（handler.tick → player.doTick：
+ * 物理 / 药水 / 饥饿 / 生命同步），并应答 keepalive challenge——
+ * mock 连接未注册进 ServerConnectionListener，Connection.tick() 不会自动跑。
+ * 移除 = PlayerList.remove（原版完整拆除：存盘 / 下线广播 / 实体移除 / tab 摘除）。
+ */
+public final class FakePlayerManager {
+    /** 全部分身，tick 驱动用 */
+    private static final List<FakeEntry> ALL = new ArrayList<>();
+    /** 假人 UUID 集（isFake 判定用：进度屏蔽等） */
+    private static final Set<UUID> FAKE_UUIDS = new HashSet<>();
+
+    public record FakeEntry(ServerPlayer player, MockConnection connection, int slot) {}
+
+    private FakePlayerManager() {}
+
+    public static boolean isFake(ServerPlayer player) {
+        return FAKE_UUIDS.contains(player.getUUID());
+    }
+
+    public static boolean isFake(java.util.UUID uuid) {
+        return FAKE_UUIDS.contains(uuid);
+    }
+
+    /** 确定性假人 UUID（owner+slot 派生）——reset 清分身落盘数据用 */
+    public static UUID fakeUuidOf(UUID owner, int slot) {
+        return UUID.nameUUIDFromBytes(
+            ("multibody:" + owner + ":" + slot).getBytes(StandardCharsets.US_ASCII));
+    }
+
+    /** 生成 count 具假人（环形排布在 owner 周围），返回条目；失败回滚已生成者 */
+    public static List<FakeEntry> spawnBodies(ServerPlayer owner, MinecraftServer server, int count) {
+        ServerLevel level = owner.level();
+        List<FakeEntry> created = new ArrayList<>();
+        List<Vec3> taken = new ArrayList<>();
+        try {
+            for (int slot = 1; slot <= count; slot++) {
+                FakeEntry e = spawnOne(server, level, owner, slot, count, taken);
+                taken.add(new Vec3(e.player().getX(), e.player().getY(), e.player().getZ()));
+                created.add(e);
+            }
+        } catch (Throwable t) {
+            for (FakeEntry e : List.copyOf(created)) {
+                try {
+                    removeOne(server, e);
+                } catch (Throwable cleanup) {
+                    Multibody.LOGGER.warn("[multibody] cleanup after failed spawn threw", cleanup);
+                }
+            }
+            throw t;
+        }
+        ALL.addAll(created);
+        return created;
+    }
+
+    private static FakeEntry spawnOne(MinecraftServer server, ServerLevel level, ServerPlayer owner, int slot, int total, List<Vec3> taken) {
+        // 确定性 UUID（owner + slot 派生）：跨会话稳定，且绝不与真玩家冲突
+        UUID fakeUuid = fakeUuidOf(owner.getUUID(), slot);
+        String fakeName = deriveName(owner.getGameProfile().name(), slot);
+        GameProfile fakeProfile = new GameProfile(fakeUuid, fakeName, copySkins(owner.getGameProfile()));
+
+        // 复制主人的 ClientInformation：皮肤外层显隐 / 主手等设置跟主人一致（外层不复制会被关掉）；
+        // 但视距压回 2，防假人在远处加载大半径区块
+        ClientInformation fakeClientInfo = withMinimalViewDistance(owner.clientInformation());
+        ServerPlayer fake = new ServerPlayer(server, level, fakeProfile, fakeClientInfo);
+        Vec3 spot = pickSpawnSpot(level, owner, slot, total, taken);
+        fake.absSnapTo(spot.x, spot.y, spot.z, owner.getYRot(), owner.getXRot());
+
+        MockConnection connection = new MockConnection();
+        CommonListenerCookie cookie = CommonListenerCookie.createInitial(fakeProfile, false);
+        // 原版完整入场：内部重建 handler、广播 tab 列表（皮肤渲染的前提）、level.addNewPlayer 入世界
+        server.getPlayerList().placeNewPlayer(connection, fake, cookie);
+        // 构造器默认取世界默认游戏模式（可能为创造）——对齐主人当前模式
+        fake.setGameMode(owner.gameMode.getGameModeForPlayer());
+        // 移动校验基准对齐出生位（handler 的 firstGood/lastGood 默认 (0,0,0)，
+        // 不对齐的话首个 accept 会被"moved too quickly"弹回成死循环）
+        fake.connection.resetPosition();
+        FAKE_UUIDS.add(fakeUuid);
+        Multibody.LOGGER.info("[multibody] fake spawned: slot={} uuid={} name={}", slot, fakeUuid, fakeName);
+        return new FakeEntry(fake, connection, slot);
+    }
+
+    private static ClientInformation withMinimalViewDistance(ClientInformation info) {
+        return new ClientInformation(info.language(), 2, info.chatVisibility(), info.chatColors(),
+            info.modelCustomisation(), info.mainHand(), info.textFilteringEnabled(), info.allowsListing(),
+            info.particleStatus());
+    }
+
+    /**
+     * 选分身站位：环形候选（半径 2 → 3 → 4 逐圈扩大重试）逐个做碰撞检查
+     * （原版 PlayerSpawnFinder 同款 noCollision 判定，卡树/卡墙在这里拦下），
+     * 并与本批已占位保持 1 格间距（防让位后重叠）；全部失败才贴着主人生成。
+     * 只查方块碰撞——分身之间靠 taken 间距兜底。
+     */
+    private static Vec3 pickSpawnSpot(ServerLevel level, ServerPlayer owner, int slot, int total, List<Vec3> taken) {
+        int slots = Math.max(total, 1);
+        for (int ring = 0; ring < 3; ring++) {
+            double radius = 2.0 + ring;
+            for (int attempt = 0; attempt < slots; attempt++) {
+                int idx = (slot - 1 + attempt) % slots;
+                double angle = Math.PI * 2 * idx / slots;
+                Vec3 candidate = new Vec3(
+                    owner.getX() + Math.cos(angle) * radius,
+                    owner.getY(),
+                    owner.getZ() + Math.sin(angle) * radius);
+                AABB box = EntityTypes.PLAYER.getDimensions().makeBoundingBox(candidate);
+                boolean clear = level.noCollision(null, box, true)
+                    && taken.stream().noneMatch(v -> v.distanceToSqr(candidate) < 1.0);
+                if (clear) {
+                    return candidate;
+                }
+            }
+        }
+        return owner.position();
+    }
+
+    /** 死亡路线 R：按快照在存档点重生分身（原 UUID/名字/份额/物品/重生点） */
+    public static FakeEntry reviveBody(ServerPlayer self, dev.lx.multibody.session.RevivingBody rb, MinecraftServer server) {
+        ServerLevel level = server.getLevel(rb.respawnDimension());
+        if (level == null) {
+            level = self.level();
+        }
+        UUID uuid = rb.uuid();
+        GameProfile profile = new GameProfile(uuid, rb.name(), copySkins(self.getGameProfile()));
+        ServerPlayer fake = new ServerPlayer(server, level, profile, withMinimalViewDistance(self.clientInformation()));
+        net.minecraft.core.BlockPos rp = rb.respawnPos();
+        fake.absSnapTo(rp.getX() + 0.5, rp.getY() + 1.0, rp.getZ() + 0.5, self.getYRot(), self.getXRot());
+        MockConnection connection = new MockConnection();
+        CommonListenerCookie cookie = CommonListenerCookie.createInitial(profile, false);
+        server.getPlayerList().placeNewPlayer(connection, fake, cookie);
+        fake.setGameMode(self.gameMode.getGameModeForPlayer());
+        fake.connection.resetPosition();
+        // 恢复份额：cap 注册表 + 属性基值 + 满血满饥饿 + 物品/经验 + 重生点
+        dev.lx.multibody.session.MultibodyHunger.set(uuid, rb.hungerCap());
+        dev.lx.multibody.session.MultibodyCapacity.set(uuid, rb.capacity());
+        dev.lx.multibody.session.MultibodySession.setAttrBase(fake, Attributes.MAX_HEALTH, rb.maxHealth());
+        dev.lx.multibody.session.MultibodySession.setAttrBase(fake, Attributes.MOVEMENT_SPEED, rb.speed());
+        dev.lx.multibody.session.MultibodySession.setAttrBase(fake, Attributes.BLOCK_INTERACTION_RANGE, rb.blockReach());
+        dev.lx.multibody.session.MultibodySession.setAttrBase(fake, Attributes.ENTITY_INTERACTION_RANGE, rb.entityReach());
+        fake.setHealth((float) rb.maxHealth());
+        fake.getFoodData().setFoodLevel(rb.hungerCap());
+        fake.experienceLevel = rb.xpLevel();
+        fake.experienceProgress = rb.xpProgress();
+        fake.totalExperience = rb.xpTotal();
+        net.minecraft.world.entity.player.Inventory inv = fake.getInventory();
+        for (int i = 0; i < inv.getContainerSize() && i < rb.inventory().size(); i++) {
+            inv.setItem(i, rb.inventory().get(i).copy());
+        }
+        inv.setSelectedSlot(rb.selectedSlot());
+        fake.setRespawnPosition(rb.respawnConfig(), false);
+        FAKE_UUIDS.add(uuid);
+        Multibody.LOGGER.info("[multibody] fake revived: slot={} uuid={} name={}", rb.slot(), uuid, rb.name());
+        FakeEntry entry = new FakeEntry(fake, connection, rb.slot());
+        ALL.add(entry);
+        return entry;
+    }
+
+    /** 名字 ≤16 字符、限 [A-Za-z0-9_]，真名 + _m<槽位> 后缀保证不与真玩家重名 */
+    private static String deriveName(String ownerName, int slot) {
+        String suffix = "_m" + slot;
+        String base = ownerName.length() + suffix.length() > 16
+            ? ownerName.substring(0, 16 - suffix.length())
+            : ownerName;
+        StringBuilder sb = new StringBuilder(base.length());
+        for (char c : base.toCharArray()) {
+            boolean legal = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+            sb.append(legal ? c : '_');
+        }
+        return sb + suffix;
+    }
+
+    /**
+     * 复制真玩家的 textures property（客户端渲染皮肤不验签名，NPC 插件同款做法）。
+     * 坑：authlib 10 的 PropertyMap 构造器第一步就 ImmutableMultimap.copyOf——
+     * 构造后恒不可变，必须先填好 HashMultimap 再包。
+     */
+    private static PropertyMap copySkins(GameProfile ownerProfile) {
+        HashMultimap<String, Property> delegate = HashMultimap.create();
+        delegate.putAll("textures", ownerProfile.properties().get("textures"));
+        return new PropertyMap(delegate);
+    }
+
+    /** 仅从注册表摘除（实体拆除由调用方负责） */
+    public static void forget(FakeEntry e) {
+        ALL.remove(e);
+        FAKE_UUIDS.remove(e.player().getUUID());
+    }
+
+    public static void removeOne(MinecraftServer server, FakeEntry e) {
+        ALL.remove(e);
+        FAKE_UUIDS.remove(e.player().getUUID());
+        dev.lx.multibody.session.MultibodyHunger.clear(e.player().getUUID());
+        dev.lx.multibody.session.MultibodyCapacity.clear(e.player().getUUID());
+        dev.lx.multibody.session.MultibodyFall.clear(e.player().getUUID());
+        // 原版完整拆除：存盘、实体移除、tab 摘除、广播下线
+        server.getPlayerList().remove(e.player());
+        Multibody.LOGGER.info("[multibody] fake removed: uuid={}", e.player().getUUID());
+    }
+
+    /** 关服回收 */
+    public static void shutdown(MinecraftServer server) {
+        if (ALL.isEmpty()) {
+            return;
+        }
+        for (FakeEntry e : List.copyOf(ALL)) {
+            removeOne(server, e);
+        }
+    }
+
+    /** 每 tick：keepalive 应答 + 驱动玩家主 tick（doTick：物理 / 药水 / 饥饿 / 同步） */
+    public static void tick(MinecraftServer server) {
+        if (ALL.isEmpty()) {
+            return;
+        }
+        for (FakeEntry e : List.copyOf(ALL)) {
+            ServerPlayer fake = e.player();
+            if (fake.isRemoved()) {
+                // 意外路径的实体移除：注册表自愈
+                ALL.remove(e);
+                continue;
+            }
+            // 先应答上一 tick 的 keepalive challenge（先于 tick 内的 15s 判定），再驱动
+            Long id;
+            while ((id = e.connection().pollKeepAliveChallenge()) != null) {
+                fake.connection.handleKeepAlive(new ServerboundKeepAlivePacket(id));
+            }
+            // 传送确认：截获服务端传送包，代发 accept（26.3 的 accept 必须回带位置反作弊值）——
+            // 不确认的话 handleMovePlayer 会被 awaiting 门控永久挂起
+            ClientboundPlayerPositionPacket teleport;
+            while ((teleport = e.connection().pollTeleport()) != null) {
+                PositionMoveRotation pmr = teleport.change();
+                fake.connection.handleAcceptTeleportPacket(new ServerboundAcceptTeleportationPacket(
+                    teleport.id(),
+                    pmr.position().x, pmr.position().y, pmr.position().z,
+                    pmr.yRot(), pmr.xRot()));
+            }
+            // Connection.tick() 不会自动跑（mock 未注册进 ServerConnectionListener），
+            // 直接驱动 handler.tick()：内部 = player.doTick() + keepConnectionAlive
+            fake.connection.tick();
+            // 移动驱动（M2c v2）：不喂移动包——doTick 的原版物理（重力/碰撞/坠落/击退）
+            // 已经完整跑过，只是被 tickPlayer 末尾的 absSnapTo(firstGood) 回滚抹掉
+            // （客户端权威机制）。回滚由 mixin 按假人跳过（MixinServerGamePacketListenerImpl），
+            // 服务端物理即唯一权威，无需移动包 / 速度消费 / knownMovement 补丁。
+        }
+    }
+}

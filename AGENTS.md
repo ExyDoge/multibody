@@ -1,0 +1,389 @@
+# multibody · 多身 mod
+
+> 工程记忆：进展 / 决策 / 踩坑只记这里。工作区级规则见上级 AGENTS.md 与根 AGENTS.md。
+> 设计全文（玩法 / 架构 / 里程碑定版）：[DESIGN.md](DESIGN.md)，**改玩法先读它**。
+
+## 目标（一句话）
+
+把一个玩家拆成 x 具身体（假人），原版属性均分（cap 体系），定时/受击在分身间轮转操控；
+死可选复活或阵亡留残渣。**纯服务端，原版客户端可玩。**
+
+## 版本矩阵（2026-10-24 定）
+
+| 项 | 值 | 依据 |
+|---|---|---|
+| 目标 MC | **26.3**（实例 `D:\.minecraft\versions\26.3-Fabric 0.19.5`） | mod-dev-env.md |
+| Java | **25**（java-runtime-epsilon） | 同上 |
+| Gradle | **9.7.0**（解压版 `scratch\gradle-9.7.0`，无 wrapper） | flashback-ext 现役 |
+| Loom | **1.18.2** + `noIntermediateMappings()` + stub tiny mappings | 同上，已实测 |
+| Mappings | 无（26.1+ 原版未混淆，mojmap 名直写） | 同上 |
+| Loader / Fabric API | 0.19.5 / 0.165.0+26.3 | 实例 mods |
+| 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
+| mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
+
+版本命名：`<mod 版本>+26.3`（当前 `1.0.0+26.3`，M3 完成版）。
+
+## 构建命令（同 flashback-ext 模式）
+
+```bash
+export JAVA_HOME="C:/Users/lx/AppData/Roaming/.minecraft/runtime/java-runtime-epsilon"
+export GRADLE_USER_HOME="E:/edesktop/Documents/dsh/scratch/gradle-home"
+"E:/edesktop/Documents/dsh/scratch/gradle-9.7.0/bin/gradle" build
+# 产物：build/libs/multibody-0.1.0+26.3.jar
+```
+
+## 调试协议（同 flashback-ext：AI 编译，用户拷 jar，AI 读日志）
+
+1. AI 构建 → 用户拷 `build\libs\multibody-*.jar` 进 26.3 实例 mods → 启动游戏进世界
+2. 用户报告现象；**AI 直接读 `D:\.minecraft\versions\26.3-Fabric 0.19.5\logs\latest.log`**
+   （沙箱外只读）定位崩溃 / mixin 失败
+3. 每轮改动 bump `mod_version`
+
+## 关键源码事实（2026-10-24 对 26.3 jar javap + genSources 实证，勿重查）
+
+反编译源码缓存：`scratch\multibody-src\`（PlayerList / Connection / ServerCommonPacketListenerImpl /
+ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
+
+### 假人创建链
+
+- `ServerPlayer` 构造器：`(MinecraftServer, ServerLevel, GameProfile, ClientInformation)`；
+  `advancements` 在**构造器内**经 `getPlayerList().getPlayerAdvancements(this)` 初始化（ServerPlayer.java:379）。
+- `CommonListenerCookie.createInitial(GameProfile, boolean transferred)` 静态工厂可直接用
+  （类在 `net.minecraft.server.network.CommonListenerCookie`，**不在** net.minecraft.common）。
+- `PlayerList.placeNewPlayer(Connection, ServerPlayer, CommonListenerCookie)` = 原版完整入场：
+  内部**自己 new ServerGamePacketListenerImpl**（不必提前建）→ `connection.setupInboundProtocol` →
+  一串给假客户端的包（全被 mock 丢弃）→ `players.add` + `broadcastAll(createPlayerInitializing)`
+  （**皮肤渲染的前提**：客户端必须有 PlayerInfo 条目）→ `level.addNewPlayer`（入世界+tracker）。
+  它还会 `playerConnection.teleport(当前位)`、广播"xxx joined the game"（噪音，M1 接受）。
+- `PlayerList.remove(player)` = 原版完整拆除：存盘 / `level.removePlayerImmediately` /
+  tab 摘除广播。移除假人直接调它。
+- 服务端 Connection 的 receiving flow = **`PacketFlow.SERVERBOUND`**（客户端连接才是 CLIENTBOUND）。
+- `Connection.send(Packet, ChannelFutureListener, boolean)` 是实现真身（1/2 参重载虚分派到它），
+  覆写 3 参即拦下全部出站。
+- **Connection 必须 mock 覆写的方法**（channel==null 时基类 NPE）：`setupInboundProtocol` /
+  `setupOutboundProtocol` / `disconnect(DisconnectionDetails)`（基类会 `channel.close()`）/
+  `flushChannel`；`isConnected()` 基类按 channel 判定恒 false；`isMemoryConnection()` 被
+  `PlayerChunkSender(connection.isMemoryConnection())` 消费（覆写 true）；`getLoggableAddress`
+  对 null address 返回 "local"（getRemoteAddress 不用覆写）。
+
+### 玩家 tick 与 keepalive（M1 零 mixin 的根据）
+
+- `handler.tick()` 是玩家主 tick 泵：`tickPlayer()` → `player.doTick()`（= `super.tick()`
+  物理/药水 + `foodData.tick` 饥饿 + 生命/饥饿/空气同步包）+ `keepConnectionAlive()`。
+- **`Connection.tick()` 不会自动跑**：mock 连接不在 `ServerConnectionListener` 的列表里，
+  且其私有 `packetListener` 字段没设（我们 no-op 了 setupInboundProtocol）→
+  **必须每 tick 手动调 `fake.connection.tick()`**（就是 handler.tick()）。
+- keepalive：`keepConnectionAlive()`（handler.tick 内，每 tick 检查）15s 无应答 → 踢。
+  应答 = `handleKeepAlive(ServerboundKeepAlivePacket)`（**public 且不要求同线程**），
+  匹配 challenge 即清 pending；**challenge 不匹配或乱序会主动踢**（else 分支）→
+  mock 截获出站 `ClientboundKeepAlivePacket.getId()` 入队，我们下 tick 原样回包，先应答后驱动。
+- client-load timeout **无踢出风险**：`clientLoadedTimeoutTimer` 60 tick 倒数到 0 即
+  `hasClientLoaded()=true`（不是等客户端发包才算加载完）。
+- idle 踢出（`player-idle-timeout`）默认 0 = 关闭；M2 可在驱动里 `player.resetLastActionTime()` 兜底。
+- `ServerLevel` 实体循环对 `ServerPlayer` **无条件 tick**（ServerLevel.java:437，
+  `entity instanceof ServerPlayer || inEntityTickingRange`）→ `ServerPlayer.tick()` 自动跑
+  （gameMode / container / camera / advancement flush），无需我们干预。
+
+### 已知 M1 限制（有意接受，按里程碑解决）
+
+1. **分身不受重力 / 击退**：`tickPlayer()` 末尾 `player.absSnapTo(firstGood...)` 会把服务器
+   侧物理位移回滚（真实客户端权威位置的机制，假人没有客户端）。地面消失会悬空、被打不退。
+   → M2 移动驱动：仿 Carpet，自算速度后喂 `handler.handleMovePlayer(new ServerboundMovePlayerPacket...)`。
+2. **playerdata 落盘未豁免**：假人 `.dat` 会写进 playerdata/（确定性 UUID 跨会话复用，
+   无实害但脏）→ M3 清理（PlayerList.save mixin 跳过或启动清扫）。
+3. 加入 / 退出聊天广播噪音、假人进 tab 列表 → M1 接受（设计 §6）。
+4. text filter：`player.getTextFilter().join()` 在 `chat filtering` 开启的服务器上会走网络——
+   自用单机默认关；若上公服再处理。
+
+### 26.x API 改名备忘（编译踩过的）
+
+- ⚠️ **无 refmap mixin 的 `@At INVOKE` owner = 接收者的静态类型**（javac 对继承方法也按
+  接收者类型发 invokevirtual）——`tickPlayer` 里的 `this.player.absSnapTo(...)` 的 owner
+  是 **`ServerPlayer`** 不是 Entity（字节码实证），@At 写 Entity 会 "Scanned 0 target(s)"
+  → InjectionError 启动炸（0.7.3 实测）。**写 @At 前 javap -c 看调用点 owner**。
+- ⚠️ **WrapOperation 的接收者参数类型必须与 @At owner 完全一致**——owner 改成
+  ServerPlayer 后 handler 第一参也得是 ServerPlayer（写 Entity 会 "invalid signature …
+  expected ServerPlayer" 启动炸，0.7.4 实测）。两条合起来：**@At owner 和 handler
+  接收者要一起改**。
+
+- ⚠️ **mixin 包规则（0.4.0 实测炸过）**：`mixins.json` 声明的包里**只能放 @Mixin 类**——
+  包内普通接口/类被 mixin 子系统接管，运行时直接引用抛
+  `IllegalClassLoadError: ... is in a defined mixin package ... cannot be referenced directly`
+  （表现为进世界 "Couldn't place player in world" / 无效的玩家数据）。
+  → mixin 实现的支持接口一律放 `dev.lx.multibody.mixinext` 包。
+
+- `ResourceLocation` → **`Identifier`**；`ResourceKey.location()` → **`identifier()`**。
+- **`displayClientMessage(Component, boolean)` → `sendOverlayMessage`（action bar）/
+  `sendSystemMessage`（聊天）**（26.3 改名，M2a 踩过）。
+- authlib **10.0.77**：`GameProfile` / `Property` 是 record（`id()/name()/properties()`）；
+  ⚠️ **`PropertyMap(Multimap)` 构造器第一步就 `ImmutableMultimap.copyOf`——构造后恒不可变**，
+  构造完再 `putAll` 抛 `UnsupportedOperationException`（M1 实测踩过，栈指向
+  ImmutableMultimap.putAll）→ 正确姿势：先填 HashMultimap，再 `new PropertyMap(delegate)`。
+- `ServerPlayer.connection` 是 public 字段；`ServerPlayer.level()` 协变返回 ServerLevel。
+- 玩家经验三字段（experienceLevel/experienceProgress/totalExperience）**全 public**，无 setter。
+- `ClientInformation`：record，`clientInformation()` 读取；皮肤外层显隐在
+  `modelCustomisation()` 位段里——**假人必须复制主人的 ClientInformation**（外层才亮），
+  视距字段单独压回 2（防远处大半径加载）。
+- 关真身容器：**`ServerPlayer.closeContainer()` 是 public**（Player 里 protected、子类加宽）——
+  先发 `ClientboundContainerClosePacket` 关客户端屏幕、再 `doCloseContainer`（removed() 归还
+  光标/合成格 + `inventoryMenu.transferState` + 换回 inventoryMenu）。只走
+  `handler.handleContainerClose` 会造成**服务端关了、客户端屏没关**的幽灵 UI（实测可刷物品）。
+  `containerMenu`/`inventoryMenu`/`containerId` 全 public。
+- 光标物品与 2x2 合成格挂在 `inventoryMenu` 上（不在 `Inventory` 里）——灵魂互换必须手动
+  归还进背包；客户端光标用 `ClientboundSetCursorItemPacket` 对齐。
+- `Container.removeItem(int)` → **`removeItem(int, int)` 双参**；整格取走用 `removeItemNoUpdate(i)`。
+  `Inventory.placeItemBackInInventory(stack, Prediction)` 需要 `net.minecraft.util.Prediction`
+  （SERVER_ONLY）。
+- `PlayerAdvancements`：假人进度屏蔽 = mixin `award` HEAD cancel（字段 `player` 可 @Shadow）。
+- 世界级持久化走 `server.getWorldPath(LevelResource.ROOT)` + 手写 JSON
+  （26.3 SavedData 换了 ValueInput/ValueOutput 序列化，未采用）。
+- `ClientboundKeepAlivePacket.getId()` / `ServerboundKeepAlivePacket(long)`。
+
+### 运行期排查事实（2026-10-24 实测轮补充）
+
+- **原版默认吞命令异常栈**（Commands.java:337-357）：非 IDE / debug 下只发聊天报错
+  「试图执行该命令时出现意外错误」，异常 message 藏在**错误气泡的 hover** 里；
+  `latest.log` 不会有 stack → 自有命令必须自带 try/catch + LOGGER.error（0.1.1 已加）。
+- 命令树注册正常（bare `/multibody` 与缺参数的报错都是正确语法错）。
+- Fabric networking 会在 `ServerGamePacketListenerImpl` 构造器 RETURN 处创建
+  `ServerPlayNetworkAddon`（`lateInit`），并在 placeNewPlayer 的 Abilities 包处触发
+  `JOIN` 事件（`PlayerListMixin`）——**假人的异常极可能落在这一带**
+  （JOIN/INIT 事件里第三方 mod 的 handler 也是嫌疑）。FlashbackFakePlayer 为绕开
+  Fabric 包跟踪实现了内部接口 `UntrackedPacketListener`（fabric-networking impl 包）。
+- `ChannelInfoHolder`（ConnectionMixin 实现）会随类继承带到 MockConnection，
+  `registerPendingChannels` 的强转不会炸。
+
+## 进展
+
+- **2026-10-27（M3 编码完成，1.0.0 待实测——设计文档玩法闭环）**：
+  - **死亡两路线**（会话级 `revive`，默认复活，`/multibody revive on|off` 只影响后续死亡）：
+    R 复活 → 快照（份额/物品/经验/重生点/槽位）进 `revivings`，轮到它时 `reviveAndPossess`：
+    在**它自己的存档点**重生（原 UUID/名字）并直接占据（caps/血/饥饿/物品/经验/重生点全量回归）；
+    N 阵亡 → 原版掉落 + **属性残渣**（回响碎片 + CUSTOM_DATA 标记，承载全部 cap 的一半），
+    只有当前操控的身体碰到才拾取（`MultibodySessions.isSessionSelf`），
+    拾取 = caps 永久 +残渣值（current 不动）；5 分钟无人拾取自消失（物品语义）；
+  - **playerdata 豁免**（新 mixin MixinPlayerList）：PlayerList.save 对假人跳过——
+    不落 .dat 就没有孤儿档（reset 清扫只兜历史残留）；
+  - 轮转统一游标（fakes + revivings 合并索引，落在待复活槽 = 复活并占据）；
+    全灭 game over 判定改为双空；disable 合并把待复活份额/物品一并回收；
+  - 遗留：跨重启会话恢复（关服/下线的分身与待复活快照持久化）——当前关服仍为合并回收语义。
+- **2026-10-24（0.7.2 实测：1 过 2 起全败 → 0.7.3 方案 v2）**：跳过校验后不再卡死，但
+  喂包的「目标位在地板里」被原版**新碰撞检测**（isEntityCollidingWithAnythingNew）判为
+  瞬移弹回 → 分身永不落地/击退被弹回（真客户端自己做完碰撞预测才发包，喂包跳过了这步）。
+  **0.7.3 = 方案 v2：废弃喂包，改为 `@WrapOperation` 跳过 tickPlayer 末尾的
+  `absSnapTo(firstGood)` 位置回滚**（该回滚 = 客户端权威机制，假人无客户端 →
+  服务端 doTick 物理 = 唯一权威）。重力/碰撞/坠落伤害/击退全走 doTick 原版物理，
+  喂包/速度消费/knownMovement 补丁全部废弃。
+
+- **2026-10-25（0.8.0 实测：峰值继承 ✓（空中换身躲摔后分身代死），KB 力度不对 → 0.8.1）**：
+  救场在 AFTER_DAMAGE 里立即换身，但该事件触发时 hurt 管线的**击退尚未写入速度**——
+  换到的是"挨打前"的速度，击退随后落在分身上（"分身按原 motion 被击飞"）。
+  修复 = 救场**延迟到本 tick 末尾**（pendingPull + session.tick 执行），击退先落、交换完整继承。
+  掉落高度"不继承"存疑：实测流程含**空中切换躲摔**（峰值换给分身、分身代死——机制正确），
+  待用户重测「切进致死坠落且不切走」。
+  ①**无坠落伤害**：ServerPlayer 覆写的 checkFallDamage 只做粒子 + super，对无客户端
+  假人不结算（真玩家走客户端权威）→ mod 侧自管滞空峰值（新类 `session/MultibodyFall`，
+  新注入：MixinServerPlayer doTick TAIL，落地按「峰值-落点」走 causeFallDamage）；
+  ②**击飞/掉落高度不继承**：服务端换身了速度/峰值但客户端没收到运动包 → swapPlayerState
+  尾部给真身发 `ClientboundSetEntityMotionPacket`（原版击退同款，vel≠0 才发）+
+  `MultibodyFall.swap`（峰值随灵魂互换 = 掉落高度继承）。
+- **2026-10-24（0.7.1 实测仍卡死 → 0.7.2 双修复）**：日志 120 万条同值
+  "moved too quickly" ——**死循环在单 tick 内**：`handleAcceptTeleportPacket` 会把 accept
+  包位置交给 `handlePlayerPositionChange` 做**移动校验**，而 handler 的 firstGood/lastGood
+  初始 (0,0,0)（我们的 while 循环卡死在 accept 里，tickPlayer 从没跑过）→ spawn 点
+  "77 格 too quickly" → teleport 弹回 → 新传送包进队列 → while 再 accept → 死循环。
+  原版真人单机不踩是因为**房主跳过移动校验**（isSingleplayerOwner）。修复：
+  ①mixin `shouldCheckPlayerMovement` → 假人恒 false（反作弊对服务端权威的假人无意义）；
+  ②spawn 后 `connection.resetPosition()`（public）对齐校验基准。
+
+- **2026-10-24（0.7.0 实测卡死 → 0.7.1 修复）**：日志实锤速度反馈爆炸——
+  "moved too quickly! -6.52, 77.0, -37.5" 每 tick 刷屏且数值冻结（不动点）。
+  根因 = `handlePlayerKnownMovement` 把喂包增量回写 `setKnownMovement`，
+  与 doTick 的 travel 叠加 → 速度无界。修复 = **喂包后消费速度（清零）**——
+  下 tick 由 travel 从零重加重力（物理有界），击退/坠落/换身体惯性仍按单次冲量
+  正确积分；另加 |v|>10m/t 熔断（防御性）。教训：**给假人喂移动包后，服务端
+  速度状态必须当场消费**——它是"客户端权威"模型的残留，不会像真客户端那样被覆盖。
+
+- **2026-10-24（0.6.3 验收通过，M2b 完整收官）**
+- **2026-10-24（M2c 移动驱动编码完成，0.7.0 待实测）**：
+  - **Carpet 式喂移动包**：doTick 的 travel 更新速度但位置被 tickPlayer 回滚 →
+    每 tick 用「位置 + 速度」喂 `handleMovePlayer(PosRot)`——碰撞 / 坠落伤害 / 击退
+    （服务端速度被喂包积分）/ 推挤全部走原版结算。静止在地面时不发包。
+  - **传送确认代发**：MockConnection 截获 `ClientboundPlayerPositionPacket`（id+change），
+    代发 `ServerboundAcceptTeleportationPacket`（26.3 的 accept 要求回带位置反作弊值，
+    原样回填 change 的位姿）——不确认的话 handleMovePlayer 被 awaiting 门控永久挂起。
+    处理器方法名是 **`handleAcceptTeleportPacket`**（不是旧版 handleTeleportConfirm）；
+    访问器 `id()/change()`（不是 position()）；`PositionMoveRotation` 在 `world.entity` 包。
+  - 源码实证的安全边界：坠落 dy < -0.03125 不触发浮空踢出；「moved wrongly」仅在旧位置
+    无碰撞时拒绝（正常坠落/击退必被接受）；per-tick 单移动包限制满足。
+
+- **2026-10-24（0.6.2 实测 5/6 + 两修，0.6.3 待实测）**：
+  ①**F/快捷键交换仍粘滞**：交换点击同时改两个槽（点击槽 + 副手/快捷栏伙伴槽），
+  单槽回滚不够 → 拒绝时改发**整包内容同步**（ClientboundContainerSetContentPacket，
+  全槽 + 光标，对全部点击类型通用）；②**/kill 自杀屏障爆出** → 新 mixin MixinInventory
+  （dropAll HEAD 剥占位符——占位符是假物品直接消失）。
+
+- **2026-10-24（0.6.1 实测 6/8 + 预测粘滞根因，0.6.2 待实测）**：
+  ①**占位符交互"有反应"的根因 = 26.x 容器点击是客户端预测+服务端校验模型**——服务端
+  cancel 而不发回执，客户端预测粘滞（显示已挪走/已丢出，实际占位符还在）→ 拒绝时显式
+  回滚：slot 包（menu.containerId + getStateId + 占位符）+ 光标包。②分身清零（玩家活着）
+  → 会话自动关闭并保留存活份额（格数 9 是死亡代价，reset 可逆）；game-over（玩家也死）
+  → 新生重置原版默认（份额随死消失，语义修正）。占位符死亡落地 5 分钟自消失（已知边界）。
+  M2c 将并入击退逻辑。
+
+- **2026-10-24（0.6.0 启动炸 → 0.6.1 修复）**：静态初始化顺序——PLACEHOLDER 先于 MARKER
+  声明，createPlaceholder() 引用 null MARKER → ExceptionInInitializerError → server tick 崩溃。
+  教训：**静态 final 的依赖顺序 = 声明顺序**，被工厂方法引用的常量必须声明在前。
+
+- **2026-10-24（0.5.1 实测 1/2/3 过、拾取震荡残留，0.6.0 改占位符方案）**：
+  用户实测发现无会话期间拾取无强制（tick 清扫只在会话内跑）+ 震荡残留 → 采纳用户提议
+  **改屏障占位符方案**（用户数据包同思路：占位符物理占格，新拾取被原版"吐出"动画挡住）：
+  - 占位符 = 带标记的屏障（`CUSTOM_DATA` {multibody_placeholder:true}，`matchedBy` 子集
+    识别；26.3 `CustomData.getUnsafe()` 不存在，用 `matchby`；HIDE_TOOLTIP 已被
+    TOOLTIP_DISPLAY 取代，未做 tooltip 隐藏——屏障图标本身就是"禁止"标识）；
+  - 交互防线（新 mixin 2 个）：容器点击目标为占位符槽 → 拒绝；手持占位符的
+    handleUseItem/handleUseItemOn → 拒绝（**防屏障被右键放下**——用户数据包时代用
+    命令方块矿车改贴图绕的坑）；掉落实体 playerTouch → discard（不可拾取）；
+  - enforce(player) 取代 sweep：允许区移除占位符 + 锁定区归还物品并补占位符 +
+    光标占位符清除；tickAll 驱动注册表内全部 UUID（**disable 后真身仍持缩水容量，
+    强制不中断**）；split 压缩发放后 enforce；merge 物品并回 + enforce。
+  - 死亡掉落的占位符落地 5 分钟自消失（playerTouch 丢弃，不可再收集）——已知边界。
+
+- **2026-10-24（0.5.0 实测 4/6 + 两修，0.5.1 待实测）**：
+  ①**拾取震荡**：拾取进锁定区 → sweep 归还 → 允许区满 → placeItemBackInInventory 走
+  add(-1) 又落回锁定区 → 自动拾取半径内无限震荡（净效果"能捡起来"）→ sweep 改手动归位
+  （并入允许区同物堆 → 首空允许格 → 仍满则 `ServerPlayer.drop(stack,false,Prediction)`
+  原地掉落 + `setPickUpDelay(40)`，26.3 的 drop 从 Player 下沉到 ServerPlayer 且带
+  Prediction 参数）；②**reset 漏容量重置** → 补 clear + putCapacity(36) + sweep。
+  27 格反馈 = 设计内死亡代价（死一具少 9 格，与血量同构），reset 后可逆。
+  屏障图标建议归 M4（图标渲染必须客户端面板）。
+
+- **2026-10-24（0.4.1 验收 8/8 通过——皮肤瞬丢为 tab 时序抖动，重进自愈；经验记账对账成功）**
+- **2026-10-24（M2b-3 编码完成，0.5.0 待实测）**：
+  - **背包格数均分**：容量 = double（owner 持久值 ÷ n，usable=floor），盔甲/副手不拆；
+    强制手段 = **「锁定位恒空」不变式 + 清扫**（放弃点击包过滤——26.3 点击包是 record、
+    QUICK_CRAFT 拖分带 changedSlots 映射，逐槽过滤太脆）：会话每 tick + 每次容器点击后
+    （新 mixin MixinServerGamePacketListenerImpl，handleContainerClick TAIL）把锁定区
+    物品 `placeItemBackInInventory` 归还（add 从槽 0 起填，天然先落允许区，溢出掉脚下）。
+    拾取路径 ≤1 tick 延迟被扫出。**零 addItem 重定向**。
+  - split 压缩发放（第 k 个物品 → 身体 k mod n 的第 k/n 格，越界回退首空允许格）；
+    merge 物品并回真身（溢出掉脚下）+ 容量 double 求和持久化（无 floor 损耗）；
+    swapPlayerState 容量互换 + 双向清扫；game-over 恢复 36。
+  - 持久化扩展：settings JSON 增 `capacity` 键（旧格式迁移兼容）。
+
+- **2026-10-24（0.4.0 启动炸 → 0.4.1 修复）**：FoodDataPlayerRef 放进 mixin 包被
+  mixin 子系统接管 → 进世界 IllegalClassLoadError（"无效的玩家数据"）。接口迁至
+  `mixinext` 包（踩坑记录见改名备忘）。0.4.0 的饥饿功能本体未实测，随 0.4.1 一起验。
+
+- **2026-10-24（0.3.2 实测 4/5 通过，第 4 条建议并入 0.4.0）**：game-over 属性不回原版默认
+  （restoreFrom 带份额基值过重生）→ game-over 分支显式重置 + 聊天提示。M2c 将并入击退逻辑
+  （mock 丢 motion 包 → 服务端速度状态喂移动包自然带出）。
+- **2026-10-24（M2b-2 编码完成，0.4.0 待实测）**：
+  - **饥饿上限（比例门槛 + 绝对池子，DESIGN.md §3 v1.3）全套落地**：
+    - 运行时注册表 `session/MultibodyHunger`（body UUID → capInt，无条目=20）；
+    - 持久化并入 `MultibodySettings`（hunger 键，JSON 结构迁移兼容旧格式）；
+    - **四个新 mixin**：MixinPlayer（ctor 挂 FoodData player 反向引用，接口
+      FoodDataPlayerRef）+ MixinFoodData（`add` TAIL 进食封顶；tick 两常量
+      `@ModifyExpressionValue intValue=20/18` → capInt / capInt×0.9——26.3 无难度分支，
+      比例映射干净）+ MixinServerPlayer（doTick 血包 `@ModifyExpressionValue` on NEW，
+      food/sat 同步值 floor(绝对值/cap×20)——疾跑门槛 30% 自动比例、HUD 显示填充百分比）；
+    - split：bodyCap = max(1, ownerCap/n)（ownerCap 持久化值，默认 20）+ 现值钳制；
+      swap：cap 随身体走（真身重写）；merge：Σ 活身体 cap 持久化回 owner（floor 只减不增
+      无需封顶）+ 清注册表；possess/game-over/清理路径全带 clear。
+  - **重生点互换**：26.3 已有公开 API（`getRespawnConfig()` / `setRespawnPosition(rc, false)`，
+    无需 accessor）——swapPlayerState 交换每具身体自己的床。
+  - 0.3.2 的 `server.getPlayerList().remove` 调用统一收口到 `FakePlayerManager.removeOne`
+    （饥饿注册表清理 choke point）。
+
+- **2026-10-24（0.3.1 实测均分通过 + 三修复，0.3.2 待实测）**：
+  ①**仇恨转移**：怪按 UUID 锁实体，换魂会追穿越后的你 → switchTo 后扫描周围 32 格
+  Mob（target==self）改写 setTarget 到留在原地的分身；②**主视角死亡份额蒸发修复**：
+  重生新真身带原版默认状态，旧"占据=互换"会把 20 血塞给分身 → disable 合并虚增；
+  改为**单向 possess**（真身收编分身状态、分身实体带新鲜默认状态一起退场）；
+  ③`resetattrs` → **`reset`**：属性重置 + 逐槽清除分身落盘残留（确定性 UUID，
+  playerdata/advancements/stats 三处，共 24 个候选文件）——孤儿档源头治理。
+
+- **2026-10-24（0.3.0 实测 5/6 + 四改，0.3.1 待实测）**：
+  ①经验改**独立计算**（不均分不合并，用户定版推翻初版均分；分身移除即其经验消失）；
+  ②移速合并虚增修复：保底 floor 破坏求和守恒（0.03×4=0.12>0.10）→ split 记录启用前基值、
+  merge 求和后以启用前值封顶（死亡份额损失保留）；③`/multibody resetattrs` 调试命令
+  （重置四项属性原版默认，仅无会话可用）；④interval 随时可写（无会话存档待生效）。
+
+- **2026-10-24（0.2.4 验收通过，站位重叠收口；M2a 全部完成）**
+- **2026-10-24（M2b 第一波编码完成，0.3.0 待实测）**：
+  - **cap 均分第一波**：enable 时 `session.split()`——最大生命/移速/方块交互/实体交互
+    按身体数均分（floor：血 1.0 / 移速 0.03 / 交互 1.5 / 1.0，防高 x 软锁）+ 经验按点数均分，
+    全员满血重组；disable 时 `mergeBack()`——各活身体基值与经验求和回真身（死亡身体份额消失）。
+    **cap 存在身体实体的 attribute base 上**（假人实体永不换身体、真身互换时重写）——无平行注册表。
+  - **灵魂互换扩展**：attribute base 四项随互换走（先换基值再换当前血，按新上限钳制）。
+  - **受伤救场（玩法 1）**：`ServerLivingEntityEvents.AFTER_DAMAGE` → 假人受伤且非致死、
+    非格挡、非零伤 → 控制权跳到它身上 + 重置周期；每具 4s 触发抑制（防僵尸逐秒磨/火岩 tick 伤
+    切换风暴）。`MultibodySessions.findByFake/entryOf` 反查。
+  - 0.3.1（下波）：饥饿上限（比例门槛+绝对池子，三个注入点）+ 物品栏容量（槽位过滤）+ 重生点互换。
+
+- **2026-10-24（M1 验收通过 5/5，0.1.2）**：enable/状态/被打掉血/keepalive 免疫/disable 全过。
+  用户备注：创造模式也能 enable（当时无门）→ M2a 已按设计 §3 加生存/冒险硬约束。
+- **2026-10-24（0.2.3 站位互斥不彻底 → 0.2.4 重写）**：0.2.3 的 taken 检查只盖环形候选、
+  没盖"贴主人"兜底分支——树林里候选全被挡时多具分身都落在兜底 → 仍重叠（用户实测）。
+  0.2.4 = 半径 **2 → 3 → 4 逐圈扩大重试**（每圈环形候选，全程 noCollision + taken 距离查重），
+  兜底只在三圈全失败后触发。
+- **2026-10-24（0.2.2 实测 2/2 通过 + 两修复）**：
+  ①合成结果格 dupe（大）：清空 2x2 原料格但没通知菜单重算 → 结果格残留旧计算产物可白点
+  → 修 = 归还后调 `inventoryMenu.slotsChanged(craft)` 强制重算（26.3 InventoryMenu 有此覆写）；
+  ②分身生成位不查安全（卡树里）→ `pickSpawnSpot`：环形候选逐个
+  `level.noCollision(null, PLAYER盒, true)`（原版 PlayerSpawnFinder 同款判定），全占满贴主人。
+- **2026-10-24（M2a 实测 6/6 通过 + 四修复，0.2.1）**：
+  ①切换刷物品漏洞（严重）：服务端关菜单但客户端屏没关 → 改走
+  `ServerPlayer.closeContainer()`（发关屏包+拆除归还）；②光标/2x2 合成格随灵魂走 →
+  切前归还进背包（Prediction.SERVER_ONLY + 光标包对齐）；③假人进度公告刷屏 →
+  **项目首个 mixin**（PlayerAdvancements.award cancel，假人不参与进度）；
+  ④interval 不持久 → 每世界每玩家 `multibody-settings.json`（世界根目录，手写 JSON）。
+  用户定版：手动 switch **重置**轮转周期（推翻设计旧条款"防白嫖不重置"，DESIGN.md 已同步）。
+  假人游戏模式对齐主人（构造器默认取世界默认值，创造世界会造出创造分身）。
+- **2026-10-24（M2a 编码完成，0.2.0 实测 6/6）**：
+  - 会话模型：`session/` 包（MultibodySession/Sessions/SwitchMode）——轮转计时（fixed/random）、
+    3s action bar 预警、`/multibody interval fixed|random`、`/multibody switch`（不重置周期）。
+  - **灵魂互换**（§5 时序 M2a 子集）：位置朝向（真身 handler.teleport / 假人 absSnapTo）、
+    生命、饥饿+饱和（exhaustion 无 getter，跳过）、氧气/火/坠落距离/速度、经验（public 字段）、
+    药水效果（快照→清→交叉回灌）、背包逐槽+选中槽（真身 broadcastChanges）；
+    切换前 finishActiveBody（handler.handleContainerClose 关容器 / 下马 / 起床）+ 音效。
+    假人实体原地持有真身旧状态（无实体重生，切换便宜）。
+  - 皮肤外层修复：假人 ClientInformation 复制主人（外层显隐跟主人一致），视距压 2。
+  - 简化死亡：假人死亡 → 退出轮转并 playerList.remove（物品走原版掉落；M3 换复活/残渣两路线）；
+    真身死亡 → AFTER_RESPAWN 改挂引用 + 自动占据下一具。
+  - enable 加游戏模式门（生存/冒险）。
+  - 已知限制：分身仍不受重力（M2c 移动驱动）；均分未实现（M2b）；重生点未互换（M2b）。
+- **2026-10-24（实测轮 2：enable 失败根因修复，0.1.2）**：
+  0.1.1 诊断版抓到栈——炸点在**自有代码** `copySkins`：authlib 10 `PropertyMap`
+  构造即 `ImmutableMultimap.copyOf`，构造后 putAll 抛 UnsupportedOperationException
+  （与"单人能不能建 ServerPlayer 实体"无关——Carpet / FlashbackFakePlayer 都在单人跑假人，
+  路线成立）。修复 = 先填 HashMultimap 再包 PropertyMap。
+  另：命令异常自带的 try/catch 一次到位（原版默认吞栈，自有命令必须自记）。
+- **2026-10-24（实测轮 1：enable 抛意外异常，0.1.1 诊断版待重测）**：
+  实例加载 ✓、`/multibody status` ✓（打印"当前无分身"）、命令树 ✓；
+  `enable`（可能两次）抛意外异常，latest.log 无栈（原版吞栈）。
+  → 0.1.1 给 enable/disable 加 try/catch + LOGGER.error（失败时回滚已生成分身），
+  重测后读栈定位。设计嫌疑集中在 Fabric addon init / JOIN 事件链。
+
+- **2026-10-24（M0+M1 完成编码，构建通过，待实例实测）**：
+  - M0 骨架（工程 + 构建链复用）54s 构建通过。
+  - M1 假人核心：`MockConnection`（丢包 + keepalive 截获）+ `FakePlayerManager`
+    （确定性 UUID / 皮肤复制 / placeNewPlayer 入场 / PlayerList.remove 拆除 /
+    每 tick `handler.tick()` 驱动 + keepalive 应答 / SERVER_STOPPING 回收 / 注册表自愈）。
+    **零 mixin**。
+  - 命令：`/multibody enable <1..8>`（生成 count-1 具满属性分身，环形 2 格排布）/
+    `disable` / `status`（维度/坐标/血/饥饿）。
+  - 全部 API 靠 javap + genSources 实证（见上），两个编译错即时修（PropertyMap 构造 / identifier）。
+- **2026-10-24（设计定版 v1.3）**：DESIGN.md 三轮迭代定版（真身换魂 / cap 统一继承 /
+  受伤救场 / 死亡复活-阵亡残渣 / 饥饿比例门槛+绝对池子）。
+
+## 待办
+
+1. [x] M1 实测（0.1.2，5/5 通过）
+2. [ ] **M2a 实测**（0.2.0）：enable（生存模式）→ 计时自动轮转（15s + 预警）→
+   切换后血量/背包/位置互换正确 → interval random → switch 手动 →
+   双层皮肤出现 → 假人死亡退出轮转 → 真身死亡重生后自动占据分身 → disable 干净
+3. [ ] M2b：cap 均分体系（生命/饥饿比例门槛/格数/属性基值）+ 重生点互换 + 受伤救场
+4. [ ] M2c：移动驱动（重力/坠落，Carpet 式喂移动包 + teleport confirm 截获）
+5. [ ] M3：死亡两路线（复活/残渣实体）+ 下线/关服持久化 + playerdata 豁免 + 孤儿清理
+6. [ ] M4（可选）：客户端 companion（HUD/锁槽变灰）、假人 advancement 屏蔽

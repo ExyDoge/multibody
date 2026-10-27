@@ -1,0 +1,153 @@
+package dev.lx.multibody.session;
+
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.protocol.game.ClientboundSetCursorItemPacket;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Prediction;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.CustomData;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * 背包格数容量运行时注册表：body UUID -> 容量（double，主栏 0..usable 为允许区）。
+ * 盔甲 4 格与副手永不拆分（DESIGN.md §3）。
+ *
+ * 强制手段 = **屏障占位符**（用户 0.5.1 定版）：锁定区放带标记的屏障（tooltip 不隐藏、
+ * 图标即"禁止"标识）——拾取时原版把物品"吐"在原地（占位符物理占格，add 填不进去）；
+ * 点击占位符在服务端拒绝（mixin）；漏网 / 容量变动由每 tick enforce 兜底：
+ * 锁定区清空 + 占位符补齐，允许区移除占位符，光标上的占位符清除。
+ * 注册表里的每个 UUID 都会被 tickAll 驱动（含 disable 后仍持有缩水容量的真身）。
+ */
+public final class MultibodyCapacity {
+    /** 主栏格数（36 = 槽 0–35；36–39 盔甲与 40 副手永不拆分） */
+    private static final int MAIN_SIZE = 36;
+    private static final double DEFAULT_CAPACITY = 36.0;
+    private static final Map<UUID, Double> CAPS = new HashMap<>();
+    /** 占位符识别标记（matchedBy 子集匹配）——必须在 PLACEHOLDER 之前初始化 */
+    private static final CompoundTag MARKER = new CompoundTag();
+    private static final ItemStack PLACEHOLDER = createPlaceholder();
+
+    private MultibodyCapacity() {}
+
+    private static ItemStack createPlaceholder() {
+        ItemStack stack = new ItemStack(Items.BARRIER);
+        stack.set(DataComponents.CUSTOM_DATA, CustomData.of(MARKER.copy()));
+        return stack;
+    }
+
+    public static boolean isPlaceholder(ItemStack stack) {
+        if (stack.isEmpty()) {
+            return false;
+        }
+        CustomData custom = stack.get(DataComponents.CUSTOM_DATA);
+        return custom != null && custom.matchedBy(MARKER);
+    }
+
+    /** 主栏可用格数（floor） */
+    public static int usableOf(ServerPlayer body) {
+        return (int) Math.min(DEFAULT_CAPACITY, Math.floor(capOf(body)));
+    }
+
+    public static double capOf(UUID body) {
+        return CAPS.getOrDefault(body, DEFAULT_CAPACITY);
+    }
+
+    public static double capOf(net.minecraft.server.level.ServerPlayer body) {
+        return capOf(body.getUUID());
+    }
+
+    public static void set(UUID body, double capacity) {
+        if (capacity >= DEFAULT_CAPACITY) {
+            CAPS.remove(body);
+        } else {
+            CAPS.put(body, capacity);
+        }
+    }
+
+    public static void clear(UUID body) {
+        CAPS.remove(body);
+    }
+
+    /** 每 tick：所有持有缩水容量的在线身体执行不变式（含 disable 后的真身） */
+    public static void tickAll(MinecraftServer server) {
+        if (CAPS.isEmpty()) {
+            return;
+        }
+        for (UUID uuid : Set.copyOf(CAPS.keySet())) {
+            ServerPlayer player = server.getPlayerList().getPlayer(uuid);
+            if (player != null) {
+                enforce(player);
+            }
+        }
+    }
+
+    /** 不变式执行：允许区移除占位符；锁定区归还物品 + 补占位符；光标占位符清除 */
+    public static void enforce(ServerPlayer body) {
+        int usable = usableOf(body);
+        net.minecraft.world.entity.player.Inventory inv = body.getInventory();
+        for (int i = 0; i < usable; i++) {
+            if (isPlaceholder(inv.getItem(i))) {
+                inv.setItem(i, ItemStack.EMPTY);
+            }
+        }
+        for (int i = usable; i < MAIN_SIZE; i++) {
+            ItemStack stack = inv.getItem(i);
+            if (isPlaceholder(stack)) {
+                continue;
+            }
+            if (!stack.isEmpty()) {
+                inv.setItem(i, ItemStack.EMPTY);
+                returnToAllowed(body, stack);
+            }
+            if (inv.getItem(i).isEmpty()) {
+                inv.setItem(i, PLACEHOLDER.copy());
+            }
+        }
+        ItemStack carried = body.containerMenu.getCarried();
+        if (isPlaceholder(carried)) {
+            body.containerMenu.setCarried(ItemStack.EMPTY);
+            body.connection.send(new ClientboundSetCursorItemPacket(ItemStack.EMPTY));
+        }
+    }
+
+    /**
+     * 归还进允许区：先并入同物堆 → 再放首空格 → 仍放不下原地掉落。
+     * ⚠️ 不用 placeItemBackInInventory——它走 add(-1) 会再落进锁定区/撞占位符，
+     * 与自动拾取半径形成「拾取→清扫→掉落」震荡（0.5.0 实测："能捡起来"）。
+     */
+    private static void returnToAllowed(ServerPlayer body, ItemStack stack) {
+        net.minecraft.world.entity.player.Inventory inv = body.getInventory();
+        int usable = usableOf(body);
+        for (int i = 0; i < usable && !stack.isEmpty(); i++) {
+            ItemStack target = inv.getItem(i);
+            if (!target.isEmpty() && ItemStack.isSameItemSameComponents(target, stack)) {
+                int room = target.getMaxStackSize() - target.getCount();
+                if (room > 0) {
+                    int moved = Math.min(room, stack.getCount());
+                    target.grow(moved);
+                    stack.shrink(moved);
+                }
+            }
+        }
+        for (int i = 0; i < usable && !stack.isEmpty(); i++) {
+            if (inv.getItem(i).isEmpty()) {
+                inv.setItem(i, stack.copyAndClear());
+            }
+        }
+        if (!stack.isEmpty()) {
+            ItemEntity entity = body.drop(stack, false, Prediction.SERVER_ONLY);
+            if (entity != null) {
+                entity.setPickUpDelay(40);
+            }
+        }
+    }
+}

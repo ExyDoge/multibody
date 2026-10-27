@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "multibody",
+  "version": "${version}",
+  "name": "Multibody",
+  "description": "Split one player into x bodies with evenly divided attributes; control rotates between them on a timer.",
+  "authors": ["lx"],
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.lx.multibody.Multibody"]
+  },
+  "mixins": ["multibody.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.15.10",
+    "minecraft": "=26.3",
+    "java": ">=25"
+  }
+}

@@ -1,0 +1,612 @@
+package dev.lx.multibody.session;
+
+import dev.lx.multibody.fake.FakePlayerManager;
+import net.minecraft.core.Holder;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundSetCursorItemPacket;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Prediction;
+import net.minecraft.world.Container;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * 一个玩家的多身会话：真身 + 若干假人分身，轮转计时与灵魂互换。
+ *
+ * 互换语义（DESIGN.md §5）：真身与目标假人交换全部状态；假人实体原地不动、
+ * 转为持有真身旧状态——"灵魂跳进站在那里的身体，旧身体留在原地"。
+ * 系统触发的切换重置周期；手动 switch 同样重置（用户定版）。
+ *
+ * cap 语义（DESIGN.md §3/§7）：属性类 cap（生命上限/移速/交互距离）直接存在
+ * 各身体实体的 attribute base 上——假人实体永不换身体，真身每次互换重写；
+ * 合并 = 各身体基值求和（几何级数性质保证 ≤ 原版默认）。
+ */
+public final class MultibodySession {
+    /** 均分保底（防高 x 软锁；DESIGN.md §3 attribute_floors） */
+    private static final double SPEED_FLOOR = 0.03;
+    private static final double BLOCK_REACH_FLOOR = 1.5;
+    private static final double ENTITY_REACH_FLOOR = 1.0;
+    private static final double MAX_HEALTH_FLOOR = 1.0;
+    /** 受伤救场的每具触发抑制（tick） */
+    private static final int PULL_COOLDOWN_TICKS = 80;
+    /** 待执行的救场（延迟到本 tick 末尾：让 hurt 的击退先落进速度，交换才能完整继承） */
+    private FakePlayerManager.FakeEntry pendingPull;
+
+    private ServerPlayer self;
+    private final List<FakePlayerManager.FakeEntry> fakes = new ArrayList<>();
+    /** 死亡路线 R：待复活分身（轮到它时在存档点复活并被直接占据） */
+    private final List<RevivingBody> revivings = new ArrayList<>();
+    /** 死亡路线（会话级）：true=复活（默认）/ false=阵亡留残渣 */
+    private boolean revive = true;
+    private final Map<UUID, Integer> pullCooldownUntil = new HashMap<>();
+    private int cursor = -1;
+    private SwitchMode mode;
+    private int ticksUntilSwitch;
+    /** 启用时刻的属性基值：合并回收时的封顶（保底 floor 会虚增求和，见 mergeBack） */
+    private double preMaxHealth, preSpeed, preBlockReach, preEntityReach;
+
+    public MultibodySession(ServerPlayer self, List<FakePlayerManager.FakeEntry> fakes, SwitchMode mode) {
+        this.self = self;
+        this.fakes.addAll(fakes);
+        this.mode = mode;
+        this.ticksUntilSwitch = mode.sample(self.getRandom());
+        this.preMaxHealth = attrBase(self, Attributes.MAX_HEALTH);
+        this.preSpeed = attrBase(self, Attributes.MOVEMENT_SPEED);
+        this.preBlockReach = attrBase(self, Attributes.BLOCK_INTERACTION_RANGE);
+        this.preEntityReach = attrBase(self, Attributes.ENTITY_INTERACTION_RANGE);
+    }
+
+    public ServerPlayer self() {
+        return self;
+    }
+
+    public List<FakePlayerManager.FakeEntry> fakes() {
+        return List.copyOf(fakes);
+    }
+
+    public SwitchMode mode() {
+        return mode;
+    }
+
+    public int secondsUntilSwitch() {
+        return Math.max(0, (ticksUntilSwitch + 19) / 20);
+    }
+
+    public void setMode(SwitchMode mode) {
+        this.mode = mode;
+        rearm();
+    }
+
+    /** 每 tick：清尸（M2a 简化死亡，M3 换两路线）→ 倒计时/预警 → 到点切换 */
+    public void tick(MinecraftServer server) {
+        Iterator<FakePlayerManager.FakeEntry> it = fakes.iterator();
+        while (it.hasNext()) {
+            FakePlayerManager.FakeEntry e = it.next();
+            if (e.player().isRemoved()) {
+                it.remove();
+                FakePlayerManager.forget(e);
+            } else if (e.player().isDeadOrDying()) {
+                it.remove();
+                FakePlayerManager.forget(e);
+                if (revive) {
+                    // 路线 R：份额快照进待复活列表（物品/经验按 keepInventory 语义已在 die() 处理）
+                    revivings.add(snapshot(e));
+                    self.sendSystemMessage(Component.literal("⚠ 分身死亡——轮到它时将在存档点复活"));
+                } else {
+                    // 路线 N：属性残渣掉落在死亡地点（拾取继承一半 cap）
+                    MultibodyEssence.spawn(e.player());
+                    self.sendSystemMessage(Component.literal("⚠ 分身阵亡——属性残渣已掉落（其饥饿份额随之消失）"));
+                }
+                FakePlayerManager.removeOne(server, e);
+            }
+        }
+        // 待执行救场：此刻击退已落进分身速度（hurt 管线在本 tick 早段完成），交换完整继承
+        if (pendingPull != null) {
+            FakePlayerManager.FakeEntry pull = pendingPull;
+            pendingPull = null;
+            if (fakes.contains(pull) && !pull.player().isDeadOrDying() && self.isAlive()) {
+                switchTo(pull);
+                rearm();
+            }
+        }
+        if (fakes.isEmpty() && revivings.isEmpty() && self.isAlive()) {
+            // 分身清零（你还活着）：自动关闭会话，保留自己的存活份额（死亡代价，reset 可重开）
+            MultibodySettings.putHungerCap(server, self.getUUID(), MultibodyHunger.capOf(self));
+            MultibodySettings.putCapacity(server, self.getUUID(), MultibodyCapacity.capOf(self));
+            MultibodyHunger.clear(self.getUUID());
+            MultibodyCapacity.clear(self.getUUID());
+            MultibodyFall.clear(self.getUUID());
+            MultibodySessions.removeQuietly(self.getUUID());
+            self.sendSystemMessage(Component.literal("⚠ 最后一具分身死亡——会话关闭，你只剩自己的身体（/multibody reset 可重开）"));
+            return;
+        }
+        if (fakes.isEmpty() || !self.isAlive()) {
+            return;
+        }
+
+        ticksUntilSwitch--;
+        if (ticksUntilSwitch > 0 && ticksUntilSwitch <= 60 && ticksUntilSwitch % 20 == 0) {
+            self.sendOverlayMessage(Component.literal("↻ " + (ticksUntilSwitch / 20) + "s 后切换分身"));
+        }
+        if (ticksUntilSwitch <= 0) {
+            switchToNext();
+            rearm();
+        }
+    }
+
+    public void rearm() {
+        this.ticksUntilSwitch = mode.sample(self.getRandom());
+    }
+
+    /** 启用/重新分份：把真身当前属性 cap 摊到所有身体（满血重组）；饥饿上限按身体数 floor；经验不参与（各身体独立计算，用户定版） */
+    public void split() {
+        preMaxHealth = attrBase(self, Attributes.MAX_HEALTH);
+        preSpeed = attrBase(self, Attributes.MOVEMENT_SPEED);
+        preBlockReach = attrBase(self, Attributes.BLOCK_INTERACTION_RANGE);
+        preEntityReach = attrBase(self, Attributes.ENTITY_INTERACTION_RANGE);
+        int n = fakes.size() + 1;
+        double maxHealth = Math.max(MAX_HEALTH_FLOOR, preMaxHealth / n);
+        double speed = Math.max(SPEED_FLOOR, preSpeed / n);
+        double blockReach = Math.max(BLOCK_REACH_FLOOR, preBlockReach / n);
+        double entityReach = Math.max(ENTITY_REACH_FLOOR, preEntityReach / n);
+        applyCaps(self, maxHealth, speed, blockReach, entityReach);
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            applyCaps(e.player(), maxHealth, speed, blockReach, entityReach);
+        }
+        // 饥饿上限：owner 持久 cap ÷ n（floor，≥1），注册到运行时表并钳制现有值
+        int ownerHungerCap = MultibodySettings.loadHungerCap(self.level().getServer(), self.getUUID());
+        int bodyHungerCap = Math.max(1, ownerHungerCap / n);
+        MultibodyHunger.set(self.getUUID(), bodyHungerCap);
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            MultibodyHunger.set(e.player().getUUID(), bodyHungerCap);
+            clampFood(e.player());
+        }
+        clampFood(self);
+        // 背包容量：owner 持久 cap ÷ n（double 不 floor），随后全部主栏物品压缩发放
+        double ownerCapacity = MultibodySettings.loadCapacity(self.level().getServer(), self.getUUID());
+        double bodyCapacity = ownerCapacity / n;
+        List<ServerPlayer> allBodies = new ArrayList<>();
+        allBodies.add(self);
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            allBodies.add(e.player());
+        }
+        for (ServerPlayer body : allBodies) {
+            MultibodyCapacity.set(body.getUUID(), bodyCapacity);
+        }
+        redistributeItems(allBodies, n);
+    }
+
+    /** 关会话合并回收：全部活身体的 cap 求和回真身；以启用前值封顶（保底 floor 会虚增求和），死亡份额损失保留 */
+    public void mergeBack() {
+        double maxHealth = 0, speed = 0, blockReach = 0, entityReach = 0;
+        int hungerTotal = 0;
+        List<ServerPlayer> bodies = new ArrayList<>();
+        bodies.add(self);
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            ServerPlayer fake = e.player();
+            if (!fake.isRemoved() && !fake.isDeadOrDying()) {
+                bodies.add(fake);
+            }
+        }
+        for (ServerPlayer body : bodies) {
+            maxHealth += attrBase(body, Attributes.MAX_HEALTH);
+            speed += attrBase(body, Attributes.MOVEMENT_SPEED);
+            blockReach += attrBase(body, Attributes.BLOCK_INTERACTION_RANGE);
+            entityReach += attrBase(body, Attributes.ENTITY_INTERACTION_RANGE);
+            hungerTotal += MultibodyHunger.capOf(body);
+        }
+        applyCaps(self,
+            Math.min(maxHealth, preMaxHealth),
+            Math.min(speed, preSpeed),
+            Math.min(blockReach, preBlockReach),
+            Math.min(entityReach, preEntityReach));
+        self.setHealth((float) Math.min(self.getHealth(), self.getMaxHealth()));
+        // 背包容量求和持久化（double 无 floor 损耗）+ 物品并回真身 + 清注册表
+        double capacityTotal = 0;
+        for (ServerPlayer body : bodies) {
+            capacityTotal += MultibodyCapacity.capOf(body);
+        }
+        MultibodyCapacity.set(self.getUUID(), capacityTotal);
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            ServerPlayer fake = e.player();
+            Inventory inv = fake.getInventory();
+            for (int i = 0; i < 36; i++) {
+                ItemStack s = inv.getItem(i);
+                if (!s.isEmpty()) {
+                    inv.setItem(i, ItemStack.EMPTY);
+                    self.getInventory().placeItemBackInInventory(s, Prediction.SERVER_ONLY);
+                }
+            }
+            MultibodyCapacity.clear(fake.getUUID());
+        }
+        MultibodyCapacity.enforce(self);
+        MultibodySettings.putCapacity(self.level().getServer(), self.getUUID(), capacityTotal);        // 饥饿上限求和持久化（floor 只减不增，无需封顶）；清运行时注册表
+        MultibodySettings.putHungerCap(self.level().getServer(), self.getUUID(), hungerTotal);
+        MultibodyHunger.clear(self.getUUID());
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            MultibodyHunger.clear(e.player().getUUID());
+        }
+        // 经验独立计算，不合并；分身移除时其经验随之消失（独立的代价）
+    }
+
+    /**
+     * 摊分物品：收齐所有身体主栏物品 → 第 k 个发到身体 k mod n 的第 k/n 格
+     * （DESIGN.md §3 压缩发放）；越界/撞位回退到该身体首个空允许格，仍放不下经 sweep 掉落。
+     */
+    private static void redistributeItems(List<ServerPlayer> bodies, int n) {
+        List<ItemStack> items = new ArrayList<>();
+        for (ServerPlayer body : bodies) {
+            Inventory inv = body.getInventory();
+            for (int i = 0; i < 36; i++) {
+                ItemStack s = inv.getItem(i);
+                if (!s.isEmpty()) {
+                    items.add(s);
+                    inv.setItem(i, ItemStack.EMPTY);
+                }
+            }
+        }
+        int k = 0;
+        for (ItemStack s : items) {
+            ServerPlayer body = bodies.get(k % n);
+            int idx = k / n;
+            Inventory inv = body.getInventory();
+            int usable = MultibodyCapacity.usableOf(body);
+            if (idx >= usable || !inv.getItem(idx).isEmpty()) {
+                idx = -1;
+                for (int i = 0; i < usable && idx < 0; i++) {
+                    if (inv.getItem(i).isEmpty()) {
+                        idx = i;
+                    }
+                }
+            }
+            if (idx >= 0) {
+                inv.setItem(idx, s);
+            } else {
+                inv.placeItemBackInInventory(s, Prediction.SERVER_ONLY);
+            }
+            k++;
+        }
+        for (ServerPlayer body : bodies) {
+            MultibodyCapacity.enforce(body);
+        }
+    }
+
+    /** 受伤救场（玩法 1）：闲置分身受伤 → 控制权跳到它身上（DESIGN.md §5） */
+    public void onFakeDamaged(FakePlayerManager.FakeEntry entry, MinecraftServer server) {
+        ServerPlayer fake = entry.player();
+        if (fake.isDeadOrDying() || !self.isAlive()) {
+            return; // 致死一击走死亡流程；真身不在场不拉
+        }
+        if (fakes.stream().noneMatch(e -> e == entry)) {
+            return; // 防御：非本会话分身
+        }
+        int now = server.getTickCount();
+        if (now < pullCooldownUntil.getOrDefault(fake.getUUID(), 0)) {
+            return; // 每具 4s 抑制（僵尸磨同具分身 / 火岩逐 tick 伤害防风暴）
+        }
+        pullCooldownUntil.put(fake.getUUID(), now + PULL_COOLDOWN_TICKS);
+        // ★ 延迟到本 tick 末尾执行：AFTER_DAMAGE 触发时击退尚未写入速度，
+        //   立即换身会换到"挨打前"的速度（0.8.0 实测：KB 变成普通拳击力度）
+        this.pendingPull = entry;
+    }
+
+    private static void applyCaps(ServerPlayer body, double maxHealth, double speed, double blockReach, double entityReach) {
+        setAttrBase(body, Attributes.MAX_HEALTH, maxHealth);
+        setAttrBase(body, Attributes.MOVEMENT_SPEED, speed);
+        setAttrBase(body, Attributes.BLOCK_INTERACTION_RANGE, blockReach);
+        setAttrBase(body, Attributes.ENTITY_INTERACTION_RANGE, entityReach);
+        body.setHealth((float) body.getMaxHealth()); // 启用视为满血重组
+    }
+
+    /** 调试/修复：四项属性基值重置为原版默认（reset 命令与 game-over 路径共用） */
+    public static void applyVanillaDefaults(ServerPlayer body) {
+        setAttrBase(body, Attributes.MAX_HEALTH, 20.0);
+        setAttrBase(body, Attributes.MOVEMENT_SPEED, 0.10);
+        setAttrBase(body, Attributes.BLOCK_INTERACTION_RANGE, 4.5);
+        setAttrBase(body, Attributes.ENTITY_INTERACTION_RANGE, 3.0);
+        body.setHealth(body.getMaxHealth());
+    }
+
+    private static void clampFood(ServerPlayer body) {
+        int cap = MultibodyHunger.capOf(body);
+        net.minecraft.world.food.FoodData food = body.getFoodData();
+        if (food.getFoodLevel() > cap) {
+            food.setFoodLevel(cap);
+        }
+        if (food.getSaturationLevel() > food.getFoodLevel()) {
+            food.setSaturation(food.getFoodLevel());
+        }
+    }
+
+    private static double attrBase(ServerPlayer body, Holder<Attribute> attribute) {
+        net.minecraft.world.entity.ai.attributes.AttributeInstance instance = body.getAttribute(attribute);
+        return instance == null ? 0 : instance.getBaseValue();
+    }
+
+    public void setRevive(boolean flag) {
+        this.revive = flag;
+    }
+
+    public boolean revive() {
+        return revive;
+    }
+
+    public List<RevivingBody> revivings() {
+        return List.copyOf(revivings);
+    }
+
+    /** 均分/残渣/复活共用的属性写入（reviveBody 复原份额也走这里） */
+    public static void setAttrBase(ServerPlayer body, Holder<Attribute> attribute, double value) {
+        net.minecraft.world.entity.ai.attributes.AttributeInstance instance = body.getAttribute(attribute);
+        if (instance != null) {
+            instance.setBaseValue(value);
+        }
+    }
+
+    private static void swapAttrBase(ServerPlayer a, ServerPlayer b, Holder<Attribute> attribute) {
+        double va = attrBase(a, attribute), vb = attrBase(b, attribute);
+        setAttrBase(a, attribute, vb);
+        setAttrBase(b, attribute, va);
+    }
+
+    /** 立即切到下一具：活身体 → 灵魂互换；待复活槽 → 存档点复活并直接占据（轮到它） */
+    public void switchToNext() {
+        int total = fakes.size() + revivings.size();
+        if (total == 0 || !self.isAlive()) {
+            return;
+        }
+        cursor = (cursor + 1) % total;
+        if (cursor < fakes.size()) {
+            switchTo(fakes.get(cursor));
+        } else {
+            reviveAndPossess(revivings.get(cursor - fakes.size()));
+        }
+    }
+
+    /** 死亡路线 R 落地：在存档点复活并直接占据（份额/物品/重生点全量回归） */
+    private void reviveAndPossess(RevivingBody rb) {
+        MinecraftServer server = self.level().getServer();
+        FakePlayerManager.FakeEntry entry = FakePlayerManager.reviveBody(self, rb, server);
+        revivings.remove(rb);
+        finishActiveBody();
+        swapPlayerState(self, entry.player());
+        fakes.add(entry);
+        self.level().playSound(null, self.getX(), self.getY(), self.getZ(),
+            SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 1.0f, 1.0f);
+        self.sendOverlayMessage(Component.literal("✦ 分身已在存档点复活"));
+    }
+
+    private RevivingBody snapshot(FakePlayerManager.FakeEntry e) {
+        ServerPlayer fake = e.player();
+        Inventory inv = fake.getInventory();
+        List<ItemStack> items = new ArrayList<>();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack s = inv.getItem(i);
+            items.add(MultibodyCapacity.isPlaceholder(s) ? ItemStack.EMPTY : s.copy());
+        }
+        return new RevivingBody(
+            e.slot(), fake.getUUID(), fake.getGameProfile().name(),
+            items, inv.getSelectedSlot(),
+            fake.experienceLevel, fake.experienceProgress, fake.totalExperience,
+            attrBase(fake, Attributes.MAX_HEALTH), attrBase(fake, Attributes.MOVEMENT_SPEED),
+            attrBase(fake, Attributes.BLOCK_INTERACTION_RANGE), attrBase(fake, Attributes.ENTITY_INTERACTION_RANGE),
+            MultibodyHunger.capOf(fake), MultibodyCapacity.capOf(fake),
+            fake.level().dimension(), fake.blockPosition(), fake.getRespawnConfig());
+    }
+
+    private void switchTo(FakePlayerManager.FakeEntry target) {
+        ServerPlayer fake = target.player();
+        finishActiveBody();
+        swapPlayerState(self, fake);
+        transferAggro(self, fake);
+        self.level().playSound(null, self.getX(), self.getY(), self.getZ(),
+            SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 1.0f, 1.0f);
+        self.sendOverlayMessage(Component.literal("→ 已切到下一具分身"));
+    }
+
+    /** 怪物仇恨按 UUID 锁实体——换魂后把周围以真身为目标的怪改写到留在原地的分身 */
+    private void transferAggro(ServerPlayer oldTarget, ServerPlayer newTarget) {
+        List<Mob> mobs = self.level().getEntitiesOfClass(Mob.class, oldTarget.getBoundingBox().inflate(32));
+        for (Mob mob : mobs) {
+            if (mob.getTarget() == oldTarget) {
+                mob.setTarget(newTarget);
+            }
+        }
+    }
+
+    private void finishActiveBody() {
+        // 外部容器：ServerPlayer.closeContainer（public）= 先发关屏包（防幽灵 UI 刷物品），
+        // 再服务端拆除（removed() 归还光标与合成格、transferState、换回 inventoryMenu）
+        if (self.containerMenu != self.inventoryMenu) {
+            self.closeContainer();
+        }
+        // 光标物品与 2x2 合成格挂在 inventoryMenu 上、随灵魂走——切前归还进当前身体背包
+        ItemStack carried = self.containerMenu.getCarried();
+        if (!carried.isEmpty()) {
+            self.containerMenu.setCarried(ItemStack.EMPTY);
+            self.getInventory().placeItemBackInInventory(carried, Prediction.SERVER_ONLY);
+        }
+        Container craft = self.inventoryMenu.getCraftSlots();
+        for (int i = 0; i < craft.getContainerSize(); i++) {
+            ItemStack s = craft.removeItemNoUpdate(i);
+            if (!s.isEmpty()) {
+                self.getInventory().placeItemBackInInventory(s, Prediction.SERVER_ONLY);
+            }
+        }
+        // 关键：通知菜单重算结果格——否则结果格里留着旧计算产物，空格也能点出产物（刷物品）
+        self.inventoryMenu.slotsChanged(craft);
+        // 客户端光标与槽位对齐（服务端权威）
+        self.connection.send(new ClientboundSetCursorItemPacket(self.containerMenu.getCarried()));
+        self.inventoryMenu.broadcastChanges();
+        self.stopRiding();
+        if (self.isSleeping()) {
+            self.stopSleeping();
+        }
+    }
+
+    private static void swapPlayerState(ServerPlayer a, ServerPlayer b) {
+        // 位置与朝向：真身走 handler.teleport（同步客户端）；假人 absSnapTo
+        double ax = a.getX(), ay = a.getY(), az = a.getZ();
+        float aYaw = a.getYRot(), aPitch = a.getXRot();
+        a.connection.teleport(b.getX(), b.getY(), b.getZ(), b.getYRot(), b.getXRot());
+        b.absSnapTo(ax, ay, az, aYaw, aPitch);
+
+        // 属性基值互换（cap 跟身体走：假人身上存的就是它那份，真身每次重写）
+        swapAttrBase(a, b, Attributes.MAX_HEALTH);
+        swapAttrBase(a, b, Attributes.MOVEMENT_SPEED);
+        swapAttrBase(a, b, Attributes.BLOCK_INTERACTION_RANGE);
+        swapAttrBase(a, b, Attributes.ENTITY_INTERACTION_RANGE);
+
+        // 饥饿上限随身体走（真身重写；cap 先换，随后的食物互换天然落在新上限内）
+        int capA = MultibodyHunger.capOf(a), capB = MultibodyHunger.capOf(b);
+        MultibodyHunger.set(a.getUUID(), capB);
+        MultibodyHunger.set(b.getUUID(), capA);
+        // 背包容量随身体走
+        double capacityA = MultibodyCapacity.capOf(a), capacityB = MultibodyCapacity.capOf(b);
+        MultibodyCapacity.set(a.getUUID(), capacityB);
+        MultibodyCapacity.set(b.getUUID(), capacityA);
+        // 坠落峰值随灵魂走（换进下落中的身体 = 掉落高度继承）
+
+        // 生命（先换基值再换当前值，按各自新上限钳制）
+        float healthA = a.getHealth(), healthB = b.getHealth();
+        a.setHealth(Math.min(healthB, a.getMaxHealth()));
+        b.setHealth(Math.min(healthA, b.getMaxHealth()));
+
+        // 饥饿（26.3 FoodData 无 exhaustion getter/setter，M2a 不换，误差可忽略）
+        int foodA = a.getFoodData().getFoodLevel(), foodB = b.getFoodData().getFoodLevel();
+        float satA = a.getFoodData().getSaturationLevel(), satB = b.getFoodData().getSaturationLevel();
+        a.getFoodData().setFoodLevel(foodB);
+        a.getFoodData().setSaturation(satB);
+        b.getFoodData().setFoodLevel(foodA);
+        b.getFoodData().setSaturation(satA);
+
+        // 氧气 / 火焰 / 坠落距离 / 速度
+        int airA = a.getAirSupply(), airB = b.getAirSupply();
+        a.setAirSupply(airB);
+        b.setAirSupply(airA);
+        int fireA = a.getRemainingFireTicks(), fireB = b.getRemainingFireTicks();
+        a.setRemainingFireTicks(fireB);
+        b.setRemainingFireTicks(fireA);
+        double fallA = a.fallDistance, fallB = b.fallDistance;
+        a.fallDistance = fallB;
+        b.fallDistance = fallA;
+        Vec3 velA = a.getDeltaMovement(), velB = b.getDeltaMovement();
+        a.setDeltaMovement(velB);
+        b.setDeltaMovement(velA);
+
+        // 经验（26.3 三个字段全 public）
+        int lvlA = a.experienceLevel, lvlB = b.experienceLevel;
+        float progA = a.experienceProgress, progB = b.experienceProgress;
+        int totalA = a.totalExperience, totalB = b.totalExperience;
+        a.experienceLevel = lvlB;
+        a.experienceProgress = progB;
+        a.totalExperience = totalB;
+        b.experienceLevel = lvlA;
+        b.experienceProgress = progA;
+        b.totalExperience = totalA;
+
+        // 药水效果（先快照，再清，再交叉回灌；剩余 tick 随实例走）
+        List<MobEffectInstance> effectsA = List.copyOf(a.getActiveEffects());
+        List<MobEffectInstance> effectsB = List.copyOf(b.getActiveEffects());
+        a.removeAllEffects();
+        b.removeAllEffects();
+        for (MobEffectInstance e : effectsB) {
+            a.addEffect(new MobEffectInstance(e));
+        }
+        for (MobEffectInstance e : effectsA) {
+            b.addEffect(new MobEffectInstance(e));
+        }
+
+        // 背包逐槽互换（主栏+盔甲+副手同容器）+ 选中槽；真身客户端刷新
+        Inventory invA = a.getInventory(), invB = b.getInventory();
+        int size = invA.getContainerSize();
+        for (int i = 0; i < size; i++) {
+            ItemStack stackA = invA.getItem(i), stackB = invB.getItem(i);
+            invA.setItem(i, stackB);
+            invB.setItem(i, stackA);
+        }
+        int selA = invA.getSelectedSlot(), selB = invB.getSelectedSlot();
+        invA.setSelectedSlot(selB);
+        invB.setSelectedSlot(selA);
+        a.inventoryMenu.broadcastChanges();
+
+        // 速度互换后给真身发运动同步包（原版击退同款机制）——
+        // 没有它，客户端感知不到换身继承的击退/下落动量（0.7.5 实测：击飞体感丢失）
+        if (velB.lengthSqr() > 1.0E-8) {
+            a.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(a));
+        }
+
+        // 重生点互换（每具身体自己睡的床；DESIGN.md §5）
+        ServerPlayer.RespawnConfig rcA = a.getRespawnConfig(), rcB = b.getRespawnConfig();
+        a.setRespawnPosition(rcB, false);
+        b.setRespawnPosition(rcA, false);
+
+        // 容量互换后物品可能越界（背包互换进了新上限外的格子）→ 双向不变式执行
+        MultibodyCapacity.enforce(a);
+        MultibodyCapacity.enforce(b);
+        // 坠落峰值随灵魂互换（换进下落中的身体 = 掉落高度继承）
+        MultibodyFall.swap(a.getUUID(), b.getUUID());
+    }
+
+    /** 真身死亡重生后：清死尸条目 → 单向占据下一具活分身（死亡身体份额随新鲜默认状态蒸发） */
+    public void onOwnerRespawn(ServerPlayer newSelf) {
+        this.self = newSelf;
+        MinecraftServer server = newSelf.level().getServer();
+        Iterator<FakePlayerManager.FakeEntry> it = fakes.iterator();
+        while (it.hasNext()) {
+            FakePlayerManager.FakeEntry e = it.next();
+            if (e.player().isRemoved() || e.player().isDeadOrDying()) {
+                it.remove();
+                FakePlayerManager.forget(e);
+                FakePlayerManager.removeOne(server, e);
+            }
+        }
+        if (fakes.isEmpty()) {
+            if (!revivings.isEmpty()) {
+                // 还有待复活分身：重生后直接复活占据（不算 game over）
+                reviveAndPossess(revivings.get(0));
+                rearm();
+                return;
+            }
+            // 全灭 game over：你的份额随你的死亡消失 → 新生重置原版默认
+            MultibodySessions.removeQuietly(newSelf.getUUID());
+            MultibodySession.applyVanillaDefaults(newSelf);
+            MultibodyHunger.clear(newSelf.getUUID());
+            MultibodySettings.putHungerCap(server, newSelf.getUUID(), 20);
+            MultibodyCapacity.clear(newSelf.getUUID());
+            MultibodySettings.putCapacity(server, newSelf.getUUID(), 36.0);
+            newSelf.sendSystemMessage(Component.literal("⚠ 多身会话已关闭（全部身体阵亡）——属性、饥饿上限与背包容量已恢复原版默认"));
+            return;
+        }
+        cursor = (cursor + 1) % fakes.size();
+        possess(fakes.get(cursor), server);
+        rearm();
+    }
+
+    /** 单向占据（主视角死亡后的重生路径）：真身收编分身状态，分身实体连同重生时的新鲜默认状态一起退场 */
+    private void possess(FakePlayerManager.FakeEntry entry, MinecraftServer server) {
+        finishActiveBody();
+        swapPlayerState(self, entry.player());
+        fakes.remove(entry);
+        FakePlayerManager.forget(entry);
+        FakePlayerManager.removeOne(server, entry);
+        self.level().playSound(null, self.getX(), self.getY(), self.getZ(),
+            SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 1.0f, 1.0f);
+        self.sendOverlayMessage(Component.literal("→ 已占据分身（死亡份额已消耗）"));
+    }
+}

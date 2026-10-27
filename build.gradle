@@ -1,0 +1,60 @@
+plugins {
+    id 'fabric-loom' version '1.18.2'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+// MC 26.1+ 原版 jar 未混淆（mojmap 直出），社区不再发布 yarn/intermediary
+loom {
+    noIntermediateMappings()
+}
+
+repositories {
+    maven {
+        name = 'Aliyun'
+        url = 'https://maven.aliyun.com/repository/public'
+    }
+    mavenCentral()
+}
+
+// Loom 在 noIntermediateMappings 下仍要求 mappings 配置非空，合成一个空的 tiny 映射 jar
+def stubMappingsJar = file("${layout.buildDirectory.get()}/stub-mappings.jar")
+if (!stubMappingsJar.exists()) {
+    stubMappingsJar.parentFile.mkdirs()
+    def tinyContent = "tiny\t2\t0\tofficial\tnamed\n"
+    new java.util.jar.JarOutputStream(stubMappingsJar.newOutputStream()).withCloseable { jos ->
+        def entry = new java.util.jar.JarEntry("mappings/mappings.tiny")
+        jos.putNextEntry(entry)
+        jos.write(tinyContent.getBytes("UTF-8"))
+        jos.closeEntry()
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings files(stubMappingsJar)
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = "UTF-8"
+    options.release = 25
+}
+
+processResources {
+    inputs.property "version", project.version
+    filesMatching("fabric.mod.json") {
+        expand "version": project.version
+    }
+}

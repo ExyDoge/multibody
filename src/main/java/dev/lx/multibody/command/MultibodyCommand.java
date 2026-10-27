@@ -1,0 +1,251 @@
+package dev.lx.multibody.command;
+
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import dev.lx.multibody.Multibody;
+import dev.lx.multibody.fake.FakePlayerManager;
+import dev.lx.multibody.session.MultibodyCapacity;
+import dev.lx.multibody.session.MultibodyHunger;
+import dev.lx.multibody.session.MultibodySession;
+import dev.lx.multibody.session.MultibodySessions;
+import dev.lx.multibody.session.MultibodySettings;
+import dev.lx.multibody.session.SwitchMode;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.GameType;
+
+import java.util.List;
+
+/** /multibody：enable / disable / interval / switch / status（M2a：满属性轮转，均分在 M2b） */
+public final class MultibodyCommand {
+    private static final int MAX_BODIES = 8;
+    private static final int DEFAULT_INTERVAL_SEC = 15;
+
+    private MultibodyCommand() {}
+
+    public static void register(com.mojang.brigadier.CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("multibody")
+            .then(Commands.literal("enable")
+                .then(Commands.argument("count", IntegerArgumentType.integer(1, MAX_BODIES))
+                    .executes(MultibodyCommand::enable)))
+            .then(Commands.literal("disable")
+                .executes(MultibodyCommand::disable))
+            .then(Commands.literal("interval")
+                .then(Commands.literal("fixed")
+                    .then(Commands.argument("seconds", IntegerArgumentType.integer(1, 600))
+                        .executes(MultibodyCommand::intervalFixed)))
+                .then(Commands.literal("random")
+                    .then(Commands.argument("minSeconds", IntegerArgumentType.integer(1, 600))
+                        .then(Commands.argument("maxSeconds", IntegerArgumentType.integer(1, 600))
+                            .executes(MultibodyCommand::intervalRandom)))))
+            .then(Commands.literal("switch")
+                .executes(MultibodyCommand::switchNow))
+            .then(Commands.literal("revive")
+                .then(Commands.literal("on").executes(ctx -> setRevive(ctx)))
+                .then(Commands.literal("off").executes(ctx -> setRevive(ctx))))
+            .then(Commands.literal("reset")
+                .executes(MultibodyCommand::reset))
+            .then(Commands.literal("status")
+                .executes(MultibodyCommand::status)));
+    }
+
+    private static int enable(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        int count = IntegerArgumentType.getInteger(ctx, "count");
+        try {
+            GameType gameType = player.gameMode.getGameModeForPlayer();
+            if (gameType != GameType.SURVIVAL && gameType != GameType.ADVENTURE) {
+                ctx.getSource().sendFailure(Component.literal("仅生存 / 冒险模式可启用多身（均分语义在创造下无意义）"));
+                return 0;
+            }
+            if (MultibodySessions.has(player.getUUID())) {
+                ctx.getSource().sendFailure(Component.literal("已有启用中的多身会话，请先 /multibody disable"));
+                return 0;
+            }
+            if (count <= 1) {
+                ctx.getSource().sendSuccess(() -> Component.literal("1 具身体 = 无分身，未启用"), false);
+                return 1;
+            }
+            List<FakePlayerManager.FakeEntry> fakes = FakePlayerManager.spawnBodies(player, ctx.getSource().getServer(), count - 1);
+            SwitchMode mode = MultibodySettings.loadOrDefault(ctx.getSource().getServer(), player.getUUID(), SwitchMode.fixed(DEFAULT_INTERVAL_SEC));
+            MultibodySession session = new MultibodySession(player, fakes, mode);
+            MultibodySessions.create(session);
+            session.split();
+            ctx.getSource().sendSuccess(() -> Component.literal(
+                "已生成 " + (count - 1) + " 具分身，属性已均分为 1/" + count
+                    + "；周期 " + mode.describe() + "（/multibody interval 改周期，按世界记忆）"), false);
+            return 1;
+        } catch (Throwable t) {
+            Multibody.LOGGER.error("[multibody] /multibody enable {} failed", count, t);
+            ctx.getSource().sendFailure(Component.literal("enable 失败：" + t.getClass().getName() + ": " + t.getMessage()));
+            return 0;
+        }
+    }
+
+    private static int disable(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        try {
+            if (!MultibodySessions.has(player.getUUID())) {
+                ctx.getSource().sendFailure(Component.literal("当前没有启用中的多身会话"));
+                return 0;
+            }
+            MultibodySessions.remove(player.getUUID(), ctx.getSource().getServer());
+            ctx.getSource().sendSuccess(() -> Component.literal("多身会话已关闭，分身已移除"), false);
+            return 1;
+        } catch (Throwable t) {
+            Multibody.LOGGER.error("[multibody] /multibody disable failed", t);
+            ctx.getSource().sendFailure(Component.literal("disable 失败：" + t.getClass().getName() + ": " + t.getMessage()));
+            return 0;
+        }
+    }
+
+    private static int intervalFixed(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        int seconds = IntegerArgumentType.getInteger(ctx, "seconds");
+        SwitchMode mode = SwitchMode.fixed(seconds);
+        MultibodySession session = MultibodySessions.get(player.getUUID());
+        if (session != null) {
+            session.setMode(mode);
+        }
+        MultibodySettings.putInterval(ctx.getSource().getServer(), player.getUUID(), mode);
+        final boolean applied = session != null;
+        ctx.getSource().sendSuccess(() -> Component.literal(
+            "切换周期：" + mode.describe() + (applied ? "（已生效）" : "（已保存，enable 时生效）")), false);
+        return 1;
+    }
+
+    private static int intervalRandom(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        int min = IntegerArgumentType.getInteger(ctx, "minSeconds");
+        int max = IntegerArgumentType.getInteger(ctx, "maxSeconds");
+        if (min > max) {
+            ctx.getSource().sendFailure(Component.literal("min 必须 ≤ max"));
+            return 0;
+        }
+        SwitchMode mode = SwitchMode.random(min, max);
+        MultibodySession session = MultibodySessions.get(player.getUUID());
+        if (session != null) {
+            session.setMode(mode);
+        }
+        MultibodySettings.putInterval(ctx.getSource().getServer(), player.getUUID(), mode);
+        final boolean applied = session != null;
+        ctx.getSource().sendSuccess(() -> Component.literal(
+            "切换周期：" + mode.describe() + (applied ? "（已生效）" : "（已保存，enable 时生效）")), false);
+        return 1;
+    }
+
+    private static int switchNow(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        MultibodySession session = sessionOf(ctx);
+        if (session == null) {
+            return 0;
+        }
+        session.switchToNext();
+        session.rearm();
+        return 1;
+    }
+
+    /** 调试/修复用：四项属性重置原版默认 + 清除本玩家全部分身的落盘残留（仅无会话时可用） */
+    private static int reset(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        MinecraftServer server = ctx.getSource().getServer();
+        if (MultibodySessions.has(player.getUUID())) {
+            ctx.getSource().sendFailure(Component.literal("会话启用中——先 /multibody disable 再重置（避免与均分语义打架）"));
+            return 0;
+        }
+        player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH).setBaseValue(20.0);
+        player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED).setBaseValue(0.10);
+        player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.BLOCK_INTERACTION_RANGE).setBaseValue(4.5);
+        player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ENTITY_INTERACTION_RANGE).setBaseValue(3.0);
+        player.setHealth(player.getMaxHealth());
+        MultibodyHunger.clear(player.getUUID());
+        MultibodySettings.putHungerCap(server, player.getUUID(), 20);
+        MultibodyCapacity.clear(player.getUUID());
+        MultibodySettings.putCapacity(server, player.getUUID(), 36.0);
+        MultibodyCapacity.enforce(player);
+        int purged = purgeFakeData(server, player.getUUID());
+        final int count = purged;
+        ctx.getSource().sendSuccess(() -> Component.literal(
+            "属性/饥饿上限/背包容量已重置为原版默认；分身残留数据清除 " + count + " 个文件"), false);
+        return 1;
+    }
+
+    /** 分身 .dat 是孤儿档的源头（确定性 UUID 逐槽清除：playerdata / advancements / stats） */
+    private static int purgeFakeData(MinecraftServer server, java.util.UUID owner) {
+        java.nio.file.Path dataDir = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.PLAYER_DATA_DIR);
+        java.nio.file.Path advDir = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.PLAYER_ADVANCEMENTS_DIR);
+        java.nio.file.Path statsDir = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.PLAYER_STATS_DIR);
+        int purged = 0;
+        for (int slot = 1; slot <= 8; slot++) {
+            java.util.UUID fake = FakePlayerManager.fakeUuidOf(owner, slot);
+            purged += deleteIfExists(dataDir.resolve(fake + ".dat"));
+            purged += deleteIfExists(advDir.resolve(fake + ".json"));
+            purged += deleteIfExists(statsDir.resolve(fake + ".json"));
+        }
+        return purged;
+    }
+
+    private static int deleteIfExists(java.nio.file.Path path) {
+        try {
+            return java.nio.file.Files.deleteIfExists(path) ? 1 : 0;
+        } catch (Exception e) {
+            Multibody.LOGGER.warn("[multibody] purge failed: {}", path, e);
+            return 0;
+        }
+    }
+
+    /** 死亡路线切换（会话级）：on=复活（存档点待命）/ off=阵亡（残渣掉落）；只影响后续死亡 */
+    private static int setRevive(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        MultibodySession session = sessionOf(ctx);
+        if (session == null) {
+            return 0;
+        }
+        boolean flag = Boolean.parseBoolean(ctx.getInput().endsWith(" on") ? "true" : "false");
+        session.setRevive(flag);
+        ctx.getSource().sendSuccess(() -> Component.literal("死亡路线：" + (flag ? "复活（轮到它时在存档点回归）" : "阵亡（掉落属性残渣，可拾取继承一半）")
+            + "（仅影响后续死亡）"), false);
+        return 1;
+    }
+
+    private static int status(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        MultibodySession session = MultibodySessions.get(player.getUUID());
+        if (session == null) {
+            ctx.getSource().sendSuccess(() -> Component.literal("当前无多身会话"), false);
+            return 1;
+        }
+        ctx.getSource().sendSuccess(() -> Component.literal(String.format(
+            "会话：%d 具分身 + %d 待复活 | 死亡路线：%s | 周期 %s | 距下次切换 %ds",
+            session.fakes().size(), session.revivings().size(),
+            session.revive() ? "复活" : "阵亡",
+            session.mode().describe(), session.secondsUntilSwitch())), false);
+        List<FakePlayerManager.FakeEntry> fakes = session.fakes();
+        for (int i = 0; i < fakes.size(); i++) {
+            final int idx = i;
+            ServerPlayer f = fakes.get(i).player();
+            ctx.getSource().sendSuccess(() -> Component.literal(String.format(
+                "分身 %d：%s | %s (%.0f, %.0f, %.0f) | 血 %.1f/%.1f | 饥饿 %d/%d",
+                idx + 1,
+                f.getGameProfile().name(),
+                f.level().dimension().identifier(),
+                f.getX(), f.getY(), f.getZ(),
+                f.getHealth(),
+                f.getMaxHealth(),
+                f.getFoodData().getFoodLevel(),
+                dev.lx.multibody.session.MultibodyHunger.capOf(f))), false);
+        }
+        return fakes.size();
+    }
+
+    private static MultibodySession sessionOf(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        MultibodySession session = MultibodySessions.get(player.getUUID());
+        if (session == null) {
+            ctx.getSource().sendFailure(Component.literal("当前没有启用中的多身会话（/multibody enable <1-8>）"));
+        }
+        return session;
+    }
+}
