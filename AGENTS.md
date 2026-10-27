@@ -29,8 +29,23 @@
 export JAVA_HOME="C:/Users/lx/AppData/Roaming/.minecraft/runtime/java-runtime-epsilon"
 export GRADLE_USER_HOME="E:/edesktop/Documents/dsh/scratch/gradle-home"
 "E:/edesktop/Documents/dsh/scratch/gradle-9.7.0/bin/gradle" build
-# 产物：build/libs/multibody-0.1.0+26.3.jar
+# 产物：build/libs/multibody-<ver>+26.3.jar（remapJar 成品；-dev.jar 在 build/devlibs/）
 ```
+
+### ⚠️ 构建**必须**在完全权限下跑（2026-10-27 实测坐实，不是配置问题）
+
+- **workspace-write 下必然失败**：DSH 的 Windows 沙箱让 Java 的 `Files.isWritable` / `access()`
+  对**所有路径**返回 false（实测连沙箱自己的 `%TEMP%`、Windows\Temp 都是 false），
+  而 `net.fabricmc.tinyremapper.OutputConsumerPath`（RemapJarTask.java:230 调用）写 jar 前做
+  可写性预检 → 直接 `IOException: the jar file ... can't be written`。
+  同一进程里**普通写文件、zipfs 新建 jar 都成功** —— 坏的只是这个探测。
+  → **不要**去改 build.gradle / Loom 版本找原因。
+- **Gradle daemon 的令牌是粘的**（继承**启动它的那次调用**）：
+  受限令牌 daemon 存活时，任何调用（哪怕已提权）都失败；
+  完全权限 daemon 存活时，受限调用也能构建成功（**假通过，别依赖**）。
+  → **固定动作：先 `gradle --stop`，再在同一次完全权限调用里 build**。
+- 部署（拷 jar 进 `D:\.minecraft\versions\26.3-Fabric 0.19.5\mods`）同样超出工作区 →
+  **构建 + 部署一次提权做掉**。
 
 ## 调试协议（同 flashback-ext：AI 编译，用户拷 jar，AI 读日志）
 
