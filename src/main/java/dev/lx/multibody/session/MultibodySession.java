@@ -235,15 +235,23 @@ public final class MultibodySession {
             capacityTotal += MultibodyCapacity.capOf(body);
         }
         MultibodyCapacity.set(self.getUUID(), capacityTotal);
+        // ★ 先把真身自己那批旧占位符按**新容量**梳理一遍，腾出可用格再搬物品。
+        //   不这么做的话：搬运时真身还保持着分份时的锁位（屏障），placeItemBackInInventory
+        //   找不到空格 → 全部掉脚下。用户实测「物品总数没超也会爆仓」就是这个（1.2.2 修）。
+        MultibodyCapacity.enforce(self);
         for (FakePlayerManager.FakeEntry e : fakes) {
             ServerPlayer fake = e.player();
             Inventory inv = fake.getInventory();
             for (int i = 0; i < 36; i++) {
                 ItemStack s = inv.getItem(i);
-                if (!s.isEmpty()) {
-                    inv.setItem(i, ItemStack.EMPTY);
-                    self.getInventory().placeItemBackInInventory(s, Prediction.SERVER_ONLY);
+                if (s.isEmpty()) {
+                    continue;
                 }
+                inv.setItem(i, ItemStack.EMPTY);
+                if (MultibodyCapacity.isPlaceholder(s)) {
+                    continue; // 占位符不是物品，别塞进真身背包（否则又占格又得再清）
+                }
+                self.getInventory().placeItemBackInInventory(s, Prediction.SERVER_ONLY);
             }
             MultibodyCapacity.clear(fake.getUUID());
         }

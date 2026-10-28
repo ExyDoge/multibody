@@ -108,6 +108,8 @@ public final class MultibodyCommand {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         MinecraftServer server = ctx.getSource().getServer();
         int n = IntegerArgumentType.getInteger(ctx, "count");
+        // carry 提到 try 外面：中途任何一步抛异常都要能把还没发下去的物品还回玩家
+        List<net.minecraft.world.item.ItemStack> carry = new java.util.ArrayList<>();
         try {
             if (!ensureSurvival(player, ctx)) {
                 return 0;
@@ -122,7 +124,6 @@ public final class MultibodyCommand {
             // ① 先把所有身体的主栏物品收到手里（跳过占位符）——
             //    否则 mergeBack 会把它们塞进一个临时合并的大背包，装不下的当场掉地再被捡回，
             //    多一道溢出/回捡的中间态（用户实测：count 后物品有零星丢失/错位）。
-            List<net.minecraft.world.item.ItemStack> carry = new java.util.ArrayList<>();
             if (old != null) {
                 List<ServerPlayer> oldBodies = new java.util.ArrayList<>();
                 oldBodies.add(player);
@@ -150,6 +151,10 @@ public final class MultibodyCommand {
                 dev.lx.multibody.session.MultibodyPersist.forget(server, player.getUUID());
             }
             if (n <= 1) {
+                // n=1 不走 split：carry 只活在局部变量里，必须自己放回去
+                // （1.2.1 实测 bug：count 1 物品全消失，就是漏了这一步）
+                restoreCarry(player, carry);
+                MultibodyCapacity.enforce(player);
                 ctx.getSource().sendSuccess(() -> Component.literal(
                     "已回收为 1 具身体（份额合并回原版值）"), false);
                 return 1;
@@ -160,15 +165,33 @@ public final class MultibodyCommand {
             session.setRevive(revive);
             MultibodySessions.create(session);
             session.splitWith(carry);
+            carry.clear(); // 已全部发下去，别让 catch 兜底重复发一次
             MultibodySettings.putRevive(server, player.getUUID(), revive);
             ctx.getSource().sendSuccess(() -> Component.literal(
                 "已重新摊分为 " + n + " 具身体（1/" + n + " 份）；周期 " + mode.describe()), false);
             return 1;
         } catch (Throwable t) {
+            // 兜底：还没发下去的物品还给玩家，宁可塞回身上也不能丢
+            try {
+                restoreCarry(player, carry);
+                MultibodyCapacity.enforce(player);
+            } catch (Throwable restore) {
+                Multibody.LOGGER.error("[multibody] count: restore carry failed", restore);
+            }
             Multibody.LOGGER.error("[multibody] /multibody count {} failed", n, t);
             ctx.getSource().sendFailure(Component.literal("count 失败：" + t.getClass().getName() + ": " + t.getMessage()));
             return 0;
         }
+    }
+
+    /** 把暂存物品塞回背包（走 placeItemBackInInventory：真塞不下才会掉脚下，不会凭空消失） */
+    private static void restoreCarry(ServerPlayer player, List<net.minecraft.world.item.ItemStack> carry) {
+        for (net.minecraft.world.item.ItemStack s : carry) {
+            if (!s.isEmpty()) {
+                player.getInventory().placeItemBackInInventory(s, net.minecraft.util.Prediction.SERVER_ONLY);
+            }
+        }
+        carry.clear();
     }
 
     private static int disable(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
