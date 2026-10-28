@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.1.3+26.3`** —— 玩法闭环 + 维护波修复 + 关服/下线完整回收）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.1.4+26.3`** —— 玩法闭环 + 维护波修复 + 关服/下线完整回收 + 掉线回收线程安全）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -152,9 +152,29 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   Fabric 包跟踪实现了内部接口 `UntrackedPacketListener`（fabric-networking impl 包）。
 - `ChannelInfoHolder`（ConnectionMixin 实现）会随类继承带到 MockConnection，
   `registerPendingChannels` 的强转不会炸。
+- ⚠ **`ServerPlayConnectionEvents.DISCONNECT` 跑在 Netty IO 线程上**（不是主线程）。在里面直接
+  `PlayerList.remove` / 拆实体 / 存盘属于跨线程改服务端状态，会与关服的清扫抢同一个 playerdata
+  文件（1.1.3 实测：`FileAlreadyExistsException` + `aborting, progress might be lost` 刷屏）。
+  → 掉线回调一律 `server.execute(...)` 切回主线程再动世界。
+- ⚠ **`PlayerList.remove(player)` 内部会先 `save(player)`**（PlayerDataStorage.save）。
+  假人存盘豁免（`MixinPlayerList` → `FakePlayerManager.isFake`）**只认 `FAKE_UUIDS` 里还有这个 UUID**——
+  所以 `removeOne` 必须**等 `PlayerList.remove` 返回之后**才能摘 `FAKE_UUIDS`；
+  提前摘 = 豁免失效、假人 .dat 照写（1.1.3 的报错正是踩这个顺序）。同理 `removeOne` 要做
+  `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
 
+- **2026-10-28（1.1.4，1.1.3 实测报错的根因修复）**：1.1.3 行为验收通过、强杀 javaw **不会**缩水；
+  但用户退出游戏时日志刷 `FileAlreadyExistsException`（同一个假人 .dat 被并发 rename，重试 10 次后
+  `aborting, progress might be lost`）。三个根因，都是「顺序/线程」问题：
+  - **掉线回调在 Netty IO 线程**：`onOwnerDisconnect` 直接在 IO 线程跑 `PlayerList.remove`
+    （实体列表/tab/存盘），与 Server 线程的关服清扫并发抢同一个文件。修 = `server.execute()` 切主线程。
+  - **`removeOne` 不幂等**：`MultibodySessions.closeAll` 与 `FakePlayerManager.shutdown` 两份清扫，
+    加上掉线回收，同一假人可能被拆两次（日志里 7 个 UUID 在两个线程各出现一次）。修 = `isRemoved()` 早退。
+  - **存盘豁免被自己的顺序打掉**：`removeOne` 先摘 `FAKE_UUIDS` 再调 `PlayerList.remove`，而后者内部
+    `save(fake)` 靠 `isFake` 判定 → 摘早了就照样写盘。修 = 等 `remove` 返回后再摘（调用方 `forget`
+    提前摘过的，进 `removeOne` 时补回来）。
+  行为零变化，只消噪音与写盘竞争；验收方式 = 进世界 → `enable` → 直接退出游戏，日志应无该异常。
 - **2026-10-28（1.1.3，关服/下线掉数据修复）**：1.1.2 验收通过（会话外残渣认主 +
   cap 封顶两项全过）。DSH 维护会话对照 DESIGN.md 盘出剩余功能清单（已落进下方待办），
   其头号问题坐实：**SERVER_STOPPING 先移除假人再 `clear()` 会话、没走 `mergeBack()`**
@@ -439,7 +459,8 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 已闭环（明细见进展区，不占编号）：M1（0.1.2，5/5）/ M2a（0.2.0–0.2.4，6/6 + 修复轮）/
 M2b（0.3–0.6.3 多轮）/ M2c（0.9.0，@WrapOperation 跳过位置回滚，喂包方案已废弃）/
-M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.2 维护修复与验收（2026-10-28 全过）。
+M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.4 维护修复与验收（1.1.2 / 1.1.3 行为全过；
+1.1.4 只消日志噪音与写盘竞争，行为零变化）。
 以下按优先级：
 
 1. **§9 持久化完全体**：下线挂起 / 关服恢复（PersistentState 快照，重进世界 / 重启后恢复会话）。

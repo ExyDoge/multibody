@@ -274,14 +274,24 @@ public final class FakePlayerManager {
     }
 
     public static void removeOne(MinecraftServer server, FakeEntry e) {
+        ServerPlayer fake = e.player();
         ALL.remove(e);
-        FAKE_UUIDS.remove(e.player().getUUID());
-        dev.lx.multibody.session.MultibodyHunger.clear(e.player().getUUID());
-        dev.lx.multibody.session.MultibodyCapacity.clear(e.player().getUUID());
-        dev.lx.multibody.session.MultibodyFall.clear(e.player().getUUID());
-        // 原版完整拆除：存盘、实体移除、tab 摘除、广播下线
-        server.getPlayerList().remove(e.player());
-        Multibody.LOGGER.info("[multibody] fake removed: uuid={}", e.player().getUUID());
+        if (fake.isRemoved()) {
+            // 幂等：会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次，
+            // 重复走 PlayerList.remove 会二次写盘，并与另一线程抢同一个 .dat（1.1.3 实测报错）
+            FAKE_UUIDS.remove(fake.getUUID());
+            return;
+        }
+        dev.lx.multibody.session.MultibodyHunger.clear(fake.getUUID());
+        dev.lx.multibody.session.MultibodyCapacity.clear(fake.getUUID());
+        dev.lx.multibody.session.MultibodyFall.clear(fake.getUUID());
+        // ⚠ 顺序铁律：PlayerList.remove 内部会 save(fake)，MixinPlayerList 靠 isFake 跳过假人存盘。
+        // 必须等 remove 返回后再摘 FAKE_UUIDS；调用方若已 forget 提前摘过，这里补回来。
+        FAKE_UUIDS.add(fake.getUUID());
+        // 原版完整拆除：存盘（假人豁免）/ 实体移除 / tab 摘除 / 广播下线
+        server.getPlayerList().remove(fake);
+        FAKE_UUIDS.remove(fake.getUUID());
+        Multibody.LOGGER.info("[multibody] fake removed: uuid={}", fake.getUUID());
     }
 
     /** 关服回收 */

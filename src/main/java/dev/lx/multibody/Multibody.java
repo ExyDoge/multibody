@@ -34,9 +34,13 @@ public class Multibody implements ModInitializer {
             FakePlayerManager.shutdown(server);
             MultibodySettings.reset();
         });
-        // owner 中途退出世界：会话完整回收（合并回真身后随原版存盘），不留悬空引用
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
-            MultibodySessions.onOwnerDisconnect(handler.player.getUUID(), server));
+        // owner 中途退出世界：会话完整回收（合并回真身后随原版存盘），不留悬空引用。
+        // ⚠ DISCONNECT 回调跑在 Netty IO 线程上：拆会话要动实体列表 / tab / 存盘，
+        //   跨线程改服务端状态会与关服的清扫并发抢同一个 .dat（1.1.3 实测刷 FileAlreadyExists）→ 切回主线程。
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            java.util.UUID owner = handler.player.getUUID();
+            server.execute(() -> MultibodySessions.onOwnerDisconnect(owner, server));
+        });
         ServerPlayerEvents.AFTER_RESPAWN.register(MultibodySessions::handleRespawn);
         // 受伤救场（玩法 1）：闲置分身受伤 → 控制权跳过去（致死/被格挡/零伤不触发）
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamage, damageTaken, blocked) -> {
