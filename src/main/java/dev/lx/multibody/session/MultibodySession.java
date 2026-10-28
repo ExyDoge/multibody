@@ -37,13 +37,6 @@ import java.util.UUID;
  * 合并 = 各身体基值求和（几何级数性质保证 ≤ 原版默认）。
  */
 public final class MultibodySession {
-    /** 均分保底（防高 x 软锁；DESIGN.md §3 attribute_floors） */
-    private static final double SPEED_FLOOR = 0.03;
-    private static final double BLOCK_REACH_FLOOR = 1.5;
-    private static final double ENTITY_REACH_FLOOR = 1.0;
-    private static final double MAX_HEALTH_FLOOR = 1.0;
-    /** 受伤救场的每具触发抑制（tick） */
-    private static final int PULL_COOLDOWN_TICKS = 80;
     /** 待执行的救场（延迟到本 tick 末尾：让 hurt 的击退先落进速度，交换才能完整继承） */
     private FakePlayerManager.FakeEntry pendingPull;
 
@@ -67,9 +60,11 @@ public final class MultibodySession {
         this.fakes.addAll(fakes);
         this.mode = mode;
         this.ticksUntilSwitch = mode.sample(self.getRandom());
-        // 死亡路线默认值按玩家持久化（与 interval 同待遇：会话关闭时写、enable 时读）
+        // 死亡路线默认值按玩家持久化（与 interval 同待遇：会话关闭时写、enable 时读）；
+        // 从未改过则落到 config 的 revive_default
         this.revive = MultibodySettings.loadReviveOrDefault(
-            self.level().getServer(), self.getUUID(), true);
+            self.level().getServer(), self.getUUID(),
+            dev.lx.multibody.MultibodyConfig.get().reviveDefault());
         this.preMaxHealth = attrBase(self, Attributes.MAX_HEALTH);
         this.preSpeed = attrBase(self, Attributes.MOVEMENT_SPEED);
         this.preBlockReach = attrBase(self, Attributes.BLOCK_INTERACTION_RANGE);
@@ -145,7 +140,8 @@ public final class MultibodySession {
         }
 
         ticksUntilSwitch--;
-        if (ticksUntilSwitch > 0 && ticksUntilSwitch <= 60 && ticksUntilSwitch % 20 == 0) {
+        int warnTicks = dev.lx.multibody.MultibodyConfig.get().warnSeconds() * 20;
+        if (warnTicks > 0 && ticksUntilSwitch > 0 && ticksUntilSwitch <= warnTicks && ticksUntilSwitch % 20 == 0) {
             self.sendOverlayMessage(Component.literal("↻ " + (ticksUntilSwitch / 20) + "s 后切换分身"));
         }
         if (ticksUntilSwitch <= 0) {
@@ -175,10 +171,11 @@ public final class MultibodySession {
         preBlockReach = attrBase(self, Attributes.BLOCK_INTERACTION_RANGE);
         preEntityReach = attrBase(self, Attributes.ENTITY_INTERACTION_RANGE);
         int n = fakes.size() + 1;
-        double maxHealth = Math.max(MAX_HEALTH_FLOOR, preMaxHealth / n);
-        double speed = Math.max(SPEED_FLOOR, preSpeed / n);
-        double blockReach = Math.max(BLOCK_REACH_FLOOR, preBlockReach / n);
-        double entityReach = Math.max(ENTITY_REACH_FLOOR, preEntityReach / n);
+        var cfg = dev.lx.multibody.MultibodyConfig.get();
+        double maxHealth = Math.max(cfg.floorMaxHealth(), preMaxHealth / n);
+        double speed = Math.max(cfg.floorSpeed(), preSpeed / n);
+        double blockReach = Math.max(cfg.floorBlockReach(), preBlockReach / n);
+        double entityReach = Math.max(cfg.floorEntityReach(), preEntityReach / n);
         applyCaps(self, maxHealth, speed, blockReach, entityReach);
         for (FakePlayerManager.FakeEntry e : fakes) {
             applyCaps(e.player(), maxHealth, speed, blockReach, entityReach);
@@ -342,9 +339,10 @@ public final class MultibodySession {
         }
         int now = server.getTickCount();
         if (now < pullCooldownUntil.getOrDefault(fake.getUUID(), 0)) {
-            return; // 每具 4s 抑制（僵尸磨同具分身 / 火岩逐 tick 伤害防风暴）
+            return; // 每具抑制窗（config damage_pull_suppress_sec，默认 4s：僵尸磨同具分身 / 火岩逐 tick 伤害防风暴）
         }
-        pullCooldownUntil.put(fake.getUUID(), now + PULL_COOLDOWN_TICKS);
+        pullCooldownUntil.put(fake.getUUID(), now
+            + dev.lx.multibody.MultibodyConfig.get().damagePullSuppressSec() * 20);
         // ★ 延迟到本 tick 末尾执行：AFTER_DAMAGE 触发时击退尚未写入速度，
         //   立即换身会换到"挨打前"的速度（0.8.0 实测：KB 变成普通拳击力度）
         this.pendingPull = entry;

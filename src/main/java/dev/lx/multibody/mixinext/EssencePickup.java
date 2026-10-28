@@ -50,4 +50,23 @@ public final class EssencePickup {
         }
         return true;
     }
+
+    /**
+     * 残渣定时消失（config essence_despawn_sec，默认 300 = 原版 5 分钟同款；
+     * 0 = 永不消失）。@return true = 已 discard（调用方 cancel 原版 tick）
+     */
+    public static boolean handleDespawn(ItemEntity entity) {
+        if (entity.level().isClientSide()) {
+            return false;
+        }
+        if (!MultibodyEssence.isEssence(entity.getItem())) {
+            return false;
+        }
+        int seconds = dev.lx.multibody.MultibodyConfig.get().essenceDespawnSec();
+        if (seconds <= 0 || entity.getAge() < seconds * 20) {
+            return false;
+        }
+        entity.discard();
+        return true;
+    }
 }

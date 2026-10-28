@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.3.1+26.3`** —— 玩法闭环 + 挂起恢复 + `count` / `damagepull`）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.4.0+26.3`** —— 玩法闭环 + 挂起恢复 + count 并入 enable + config.json）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -169,6 +169,23 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-29（1.4.0，enable 收编 + config.json 落地）**：
+  - 1.3.0/1.3.1 **验收通过**（damagepull 开关 / 护甲副手回收 / enable=count 别名，用户三条全过）。
+  - **命令收敛**：`count` 删除，只留 `enable`（用户定版）——1.3.1 已把两者语义统一成
+    「没会话=开启 / 有会话=回收→重新摊分」，`enable` 这个词本来就完整覆盖；关会话有专职
+    `disable`，`count 1` 的关闭路径本就冗余。
+  - **config/multibody.json**（新 `MultibodyConfig`，config 目录随游戏实例走）：
+    懒加载 + SERVER_STARTING 重读（改配置重进世界即生效，不必重启游戏）；首次运行写模板；
+    坏键/缺键回内置默认并 warn。实装 7 组旋钮：`default_interval` / `warn_seconds`
+    （预警窗，0=不预警，替换 tick 里写死的 60 tick）/ `damage_pull` /
+    `damage_pull_suppress_sec`（替换 PULL_COOLDOWN_TICKS=80）/ `revive_default` /
+    `essence_despawn_sec`（残渣消失，0=永不，默认 300=原版 5 分钟同款）/
+    `attribute_floors`（4 项保底表，替换会话里的硬编码常量）。
+    random_order / split_attributes / idle_hunger / show_in_tab / warn_phantom 留待功能实装。
+  - 残渣消失走 `MixinItemEntity` 的 `tick` HEAD（判定在 mixinext.EssencePickup.handleDespawn）；
+    26.3 的 `Level.isClientSide` 与 `ItemEntity.age` 均**私有**——要走 `isClientSide()` / `getAge()`。
+  - **默认值出处唯一化**：restore 链的开关 fallback（MultibodyPersist 两处 + session ctor）
+    全部改读 config——1.3.0 的教训推广：凡「默认值」，出处只允许是 config。
 - **2026-10-28（1.3.1，换身后的护甲/副手蒸发 + `enable` 并入 `count`）**：
   - 🔴 **物品蒸发**：`swapPlayerState` 对调的是 **41 格**（主栏 + 盔甲 36–39 + 副手 40），所以「在某个分身
     身上穿过的护甲」确实留在它的盔甲槽；而 `mergeBack` 只收 0..35、`PlayerList.remove` 又不丢包 →
@@ -532,13 +549,16 @@ M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.4 维护修复与验收�
    进出世界已验收（分身位置/血/背包/饥饿/移速均保持）。
    剩余小尾巴：待复活槽目前是「挂起时物质化」，真·冻结 reviving 快照留待后续
 2. ~~**§8 命令**：`/multibody count <n>`~~ → **1.2.0 实现、1.2.1/1.2.2/1.2.3 修物品搬运与容量，已验收**
-3. ~~**§8 命令**：`/multibody damagepull on|off`~~ → **1.3.0 已实现，待实测**（抑制秒数仍写死 4s）
-4. **§8 配置**：`config/multibody.json`（12 个配置项集中管理，现散在命令与世界根 JSON）
+3. ~~**§8 命令**：`/multibody damagepull on|off`~~ → **1.3.0 实现，2026-10-29 验收通过**；
+   抑制秒数已随 1.4.0 进 config（`damage_pull_suppress_sec`）
+4. ~~**§8 配置**：`config/multibody.json`~~ → **1.4.0 落地**：实装 7 组
+   （default_interval / warn_seconds / damage_pull / damage_pull_suppress_sec / revive_default /
+   essence_despawn_sec / attribute_floors），SERVER_STARTING 重读；其余 5 键随各自功能实装接入
 5. **§5 玩法**：random_order 随机切换顺序（现只有固定轮转）
 6. **§3 玩法**：split_attributes 可选属性池（攻击力/攻速/跳跃/挖掘速度/step_height/
    安全坠落/sneak + gravity·scale 彩蛋）
-7. **§3 机制**：attribute_floors 可配（现硬编码 4 个保底值）
-8. **§6/§7 边界**：idle_hunger / show_in_tab / warn_phantom /
-   essence_despawn_sec（残渣消失时间可配，现吃原版 5 分钟）/ 睡觉「假人视作已睡」跳夜
+7. ~~**§3 机制**：attribute_floors 可配~~ → **1.4.0 已进 config**
+8. **§6/§7 边界**：idle_hunger / show_in_tab / warn_phantom / 睡觉「假人视作已睡」跳夜
+   （essence_despawn_sec 已随 1.4.0 进 config，0=永不消失）
 9. **M4 客户端**（可选）：companion（HUD 血条/倒计时/快捷键）+ 锁槽 UI（占位符变灰，
    现屏障图标替代）+ 假人 advancement 屏蔽

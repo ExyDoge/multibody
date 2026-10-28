@@ -23,7 +23,6 @@ import java.util.List;
 /** /multibody：enable / disable / interval / switch / status（M2a：满属性轮转，均分在 M2b） */
 public final class MultibodyCommand {
     private static final int MAX_BODIES = 8;
-    private static final int DEFAULT_INTERVAL_SEC = 15;
 
     private MultibodyCommand() {}
 
@@ -32,9 +31,6 @@ public final class MultibodyCommand {
             .then(Commands.literal("enable")
                 .then(Commands.argument("count", IntegerArgumentType.integer(1, MAX_BODIES))
                     .executes(MultibodyCommand::enable)))
-            .then(Commands.literal("count")
-                .then(Commands.argument("count", IntegerArgumentType.integer(1, MAX_BODIES))
-                    .executes(MultibodyCommand::count)))
             .then(Commands.literal("disable")
                 .executes(MultibodyCommand::disable))
             .then(Commands.literal("interval")
@@ -59,15 +55,7 @@ public final class MultibodyCommand {
                 .executes(MultibodyCommand::status)));
     }
 
-    /**
-     * `enable` 保留为**同义入口**：语义已完全并入 {@link #count}——
-     * 有会话时就是「改份数」，没会话时就是「开起来」，一条命令覆盖两种意图（用户 1.3.0 提的）。
-     */
-    private static int enable(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
-        return count(ctx);
-    }
-
-    /** 均分语义在创造 / 旁观下没有意义：enable 与 count 共用这道门 */
+    /** 均分语义在创造 / 旁观下没有意义：enable 共用这道门 */
     private static boolean ensureSurvival(ServerPlayer player, CommandContext<CommandSourceStack> ctx) {
         GameType gameType = player.gameMode.getGameModeForPlayer();
         if (gameType != GameType.SURVIVAL && gameType != GameType.ADVENTURE) {
@@ -78,11 +66,11 @@ public final class MultibodyCommand {
     }
 
     /**
-     * /multibody count <n>：**回收 → 重新摊分**（DESIGN §3）。
-     * 与 disable + enable 的区别：周期与死亡路线保持原样，且不走「落盘成原版默认值」那一步。
-     * n = 1 等价于关闭；当前没有会话时等价于 enable（照样能一把开到 n 身）。
+     * /multibody enable <n>（1.4.0 起 count 并入此处，用户定版只留 enable）：
+     * 没会话 = 开起来；有会话 = **回收 → 重新摊分**（周期与死亡路线保持原样，
+     * 不走「落盘成原版默认值」那一步）。n = 1 等价于关闭。
      */
-    private static int count(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+    private static int enable(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         MinecraftServer server = ctx.getSource().getServer();
         int n = IntegerArgumentType.getInteger(ctx, "count");
@@ -93,15 +81,17 @@ public final class MultibodyCommand {
                 return 0;
             }
             MultibodySession old = MultibodySessions.get(player.getUUID());
+            var cfg = dev.lx.multibody.MultibodyConfig.get();
             SwitchMode mode = old != null
                 ? old.mode()
-                : MultibodySettings.loadOrDefault(server, player.getUUID(), SwitchMode.fixed(DEFAULT_INTERVAL_SEC));
+                : MultibodySettings.loadOrDefault(server, player.getUUID(),
+                    SwitchMode.fixed(cfg.defaultIntervalSec()));
             boolean revive = old != null
                 ? old.revive()
-                : MultibodySettings.loadReviveOrDefault(server, player.getUUID(), true);
+                : MultibodySettings.loadReviveOrDefault(server, player.getUUID(), cfg.reviveDefault());
             boolean damagePull = old != null
                 ? old.damagePull()
-                : MultibodySettings.loadDamagePullOrDefault(server, player.getUUID(), true);
+                : MultibodySettings.loadDamagePullOrDefault(server, player.getUUID(), cfg.damagePull());
             // ① 先把所有身体的主栏物品收到手里（跳过占位符）——
             //    否则 mergeBack 会把它们塞进一个临时合并的大背包，装不下的当场掉地再被捡回，
             //    多一道溢出/回捡的中间态（用户实测：count 后物品有零星丢失/错位）。
@@ -161,10 +151,10 @@ public final class MultibodyCommand {
                 restoreCarry(player, carry);
                 MultibodyCapacity.enforce(player);
             } catch (Throwable restore) {
-                Multibody.LOGGER.error("[multibody] count: restore carry failed", restore);
+                Multibody.LOGGER.error("[multibody] enable: restore carry failed", restore);
             }
-            Multibody.LOGGER.error("[multibody] /multibody count {} failed", n, t);
-            ctx.getSource().sendFailure(Component.literal("count 失败：" + t.getClass().getName() + ": " + t.getMessage()));
+            Multibody.LOGGER.error("[multibody] /multibody enable {} failed", n, t);
+            ctx.getSource().sendFailure(Component.literal("enable 失败：" + t.getClass().getName() + ": " + t.getMessage()));
             return 0;
         }
     }

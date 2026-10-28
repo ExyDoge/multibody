@@ -157,9 +157,11 @@ public final class MultibodyPersist {
             o.get("preBlockReach").getAsDouble(), o.get("preEntityReach").getAsDouble(),
             o.get("cursor").getAsInt(), o.get("ticks").getAsInt());
         // 会话级开关不在快照里（settings 已经存了）——恢复时必须读回来，
-        // 否则 session 用默认值 true，下一次挂起就把玩家选的 off 覆盖掉。
-        session.setRevive(MultibodySettings.loadReviveOrDefault(server, ownerId, true));
-        session.setDamagePull(MultibodySettings.loadDamagePullOrDefault(server, ownerId, true));
+        // 否则 session 用默认值，下一次挂起就把玩家选的 off 覆盖掉。
+        // 从未改过的项落到 config 的出厂默认（1.3.0 的教训：读漏字段会静默覆盖玩家选择）。
+        var cfg = dev.lx.multibody.MultibodyConfig.get();
+        session.setRevive(MultibodySettings.loadReviveOrDefault(server, ownerId, cfg.reviveDefault()));
+        session.setDamagePull(MultibodySettings.loadDamagePullOrDefault(server, ownerId, cfg.damagePull()));
         MultibodySessions.create(session);
         forget(server, ownerId);
         // 真身自己那份属性基值：原版 load 已把速度打回 0.1，这里按快照补回（其余三项无害重写）

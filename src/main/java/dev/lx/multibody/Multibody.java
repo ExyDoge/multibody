@@ -31,6 +31,8 @@ public class Multibody implements ModInitializer {
         ServerTickEvents.END_SERVER_TICK.register(FakePlayerManager::tick);
         ServerTickEvents.END_SERVER_TICK.register(MultibodySessions::tickAll);
         ServerTickEvents.END_SERVER_TICK.register(MultibodyCapacity::tickAll);
+        // config 每次进世界重读：改 config/multibody.json 重进世界即生效，不必重启游戏
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> MultibodyConfig.reload());
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             // 逐会话挂起：状态进各身体的 playerdata + 元信息 JSON，下次启动/进世界恢复（§9）
             MultibodySessions.suspendAll(server);

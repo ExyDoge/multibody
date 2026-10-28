@@ -252,9 +252,8 @@ MultibodySession（每玩家一份）
 ## 8. 命令与配置
 
 ```
-/multibody enable <count:1..8>        # 摊分，生成 x-1 具假人
+/multibody enable <count:1..8>        # 没会话=开启；有会话=回收→重新摊分（count 已并入，1.4.0 用户定版）
 /multibody disable                    # 合并回收，移除全部假人
-/multibody count <n>                  # 回收→重新摊分
 /multibody switch                     # 立即切到下一具活槽（并重置周期，用户定版）
 /multibody interval fixed <sec>       # 固定周期；随时可写，无会话时存档待 enable 生效
 /multibody interval random <min> <max>  # 每次切换后区间内均匀重采样
@@ -267,11 +266,15 @@ MultibodySession（每玩家一份）
 - 权限：`multibody.use` 默认所有玩家（自用玩法 mod；公服可收紧）。
 - 周期持久化（2026-10-24 实测定版）：interval 修改**按世界、按玩家**记忆
   （世界根目录 `multibody-settings.json`），重进世界自动恢复。
-- 配置文件 `config/multibody.json`：
-  `default_interval`、`warn_seconds=3`、`idle_hunger`、`show_in_tab=true`、
-  `random_order=false`、`warn_phantom=true`、`damage_pull=true`、
-  `damage_pull_suppress_sec=4`、`revive_default=true`、`essence_despawn_sec=300`、
-  `split_attributes=[]`（可选属性池白名单）、`attribute_floors`（近 0 保底表）。
+- 配置文件 `config/multibody.json`（1.4.0 落地：懒加载 + SERVER_STARTING 重读——
+  改完重进世界即生效；首次运行写模板；坏键/缺键回内置默认并 warn）。
+  **已实装 7 组**：`default_interval=15`、`warn_seconds=3`（预警窗，0=不预警）、
+  `damage_pull=true`、`damage_pull_suppress_sec=4`（救场每具抑制窗）、
+  `revive_default=true`、`essence_despawn_sec=300`（残渣消失，0=永不）、
+  `attribute_floors`（max_health=1.0 / speed=0.03 / block_reach=1.5 / entity_reach=1.0）。
+  **预留 5 键**（功能实装时接入，键名沿用）：`idle_hunger`、`show_in_tab=true`、
+  `random_order=false`、`warn_phantom=true`、`split_attributes=[]`。
+  原则：凡「默认值」，出处只允许是 config（1.3.0 的教训——restore 漏读字段会静默覆盖玩家选择）。
 
 ## 9. 持久化（1.1.5 落地）
 
