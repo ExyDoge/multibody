@@ -190,16 +190,23 @@ public final class MultibodySession {
             clampFood(e.player());
         }
         clampFood(self);
-        // 背包容量：owner 持久 cap ÷ n（double 不 floor），随后全部主栏物品压缩发放
+        // 背包容量：owner 持久 cap 按 n 摊开，**余数逐具补 1 格**，总和必须等于 owner 总量。
+        // ⚠ 早期是每具 owner/n（double，usable=floor）：36/8 → 每具 4 格 = 32 < 36，
+        //   凭空蒸发的 4 格会让「背包塞满时 enable」当场把物品吐到地上（用户实测爆仓）。
+        //   小数尾巴挂到第 0 具身上，这样 mergeBack 求和能原样还回 ownerCapacity（36.5 → 36.5）。
         double ownerCapacity = MultibodySettings.loadCapacity(self.level().getServer(), self.getUUID());
-        double bodyCapacity = ownerCapacity / n;
+        int usableTotal = (int) Math.floor(ownerCapacity);
+        int base = usableTotal / n;
+        int rem = usableTotal % n;
+        double frac = ownerCapacity - usableTotal;
         List<ServerPlayer> allBodies = new ArrayList<>();
         allBodies.add(self);
         for (FakePlayerManager.FakeEntry e : fakes) {
             allBodies.add(e.player());
         }
-        for (ServerPlayer body : allBodies) {
-            MultibodyCapacity.set(body.getUUID(), bodyCapacity);
+        for (int i = 0; i < allBodies.size(); i++) {
+            double cap = base + (i < rem ? 1 : 0) + (i == 0 ? frac : 0);
+            MultibodyCapacity.set(allBodies.get(i).getUUID(), cap);
         }
         redistributeItems(allBodies, n, carry);
     }

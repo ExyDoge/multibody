@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.2.2+26.3`** —— 玩法闭环 + 挂起恢复 + `/multibody count`）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.2.3+26.3`** —— 玩法闭环 + 挂起恢复 + `/multibody count`）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -169,6 +169,12 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-28（1.2.3，enable 凭空少格 → 满背包爆仓）**：容量原本每具 = owner/n（double，usable=floor），
+  36/8 = 4.5 → 每具 4 格共 32，**凭空少 4 格**；背包塞满时 `/multibody enable 8` 就把物品吐地上。
+  修 = 按 `floor(总/n)` 摊 + **余数逐具补 1 格**，小数尾巴挂第 0 具，Σ 恰好等于 owner 总量，
+  mergeBack 求和可原样还回。代价：身体之间**容量差 ±1 格**，不再完全相等。
+  原则：**均分不能让总量变少**——离散资源（格数）必须摊余数，浮点资源才可以无脑除。
+  （同类的饥饿上限目前仍是 floor 均分 20/8=2×8=16，属 DESIGN §3 明文取舍，未改。）
 - **2026-10-28（1.2.2，回收爆仓 / count 1 物品消失）**：两个都是「占位符 + 回收顺序」的坑。
   - **disable（mergeBack）会凭空爆仓**：搬物品时真身还保持分份时的锁位——那些格子是屏障占位符，
     `placeItemBackInInventory` 找不到空格就把物品全掉脚下（用户实测「总数没超也爆仓」）。
