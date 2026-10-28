@@ -50,6 +50,9 @@ public final class MultibodyCommand {
             .then(Commands.literal("revive")
                 .then(Commands.literal("on").executes(ctx -> setRevive(ctx)))
                 .then(Commands.literal("off").executes(ctx -> setRevive(ctx))))
+            .then(Commands.literal("damagepull")
+                .then(Commands.literal("on").executes(ctx -> setDamagePull(ctx)))
+                .then(Commands.literal("off").executes(ctx -> setDamagePull(ctx))))
             .then(Commands.literal("reset")
                 .executes(MultibodyCommand::reset))
             .then(Commands.literal("status")
@@ -76,6 +79,8 @@ public final class MultibodyCommand {
             List<FakePlayerManager.FakeEntry> fakes = FakePlayerManager.spawnBodies(player, ctx.getSource().getServer(), count - 1);
             SwitchMode mode = MultibodySettings.loadOrDefault(ctx.getSource().getServer(), player.getUUID(), SwitchMode.fixed(DEFAULT_INTERVAL_SEC));
             MultibodySession session = new MultibodySession(player, fakes, mode);
+            session.setRevive(MultibodySettings.loadReviveOrDefault(ctx.getSource().getServer(), player.getUUID(), true));
+            session.setDamagePull(MultibodySettings.loadDamagePullOrDefault(ctx.getSource().getServer(), player.getUUID(), true));
             MultibodySessions.create(session);
             session.split();
             ctx.getSource().sendSuccess(() -> Component.literal(
@@ -121,6 +126,9 @@ public final class MultibodyCommand {
             boolean revive = old != null
                 ? old.revive()
                 : MultibodySettings.loadReviveOrDefault(server, player.getUUID(), true);
+            boolean damagePull = old != null
+                ? old.damagePull()
+                : MultibodySettings.loadDamagePullOrDefault(server, player.getUUID(), true);
             // ① 先把所有身体的主栏物品收到手里（跳过占位符）——
             //    否则 mergeBack 会把它们塞进一个临时合并的大背包，装不下的当场掉地再被捡回，
             //    多一道溢出/回捡的中间态（用户实测：count 后物品有零星丢失/错位）。
@@ -163,10 +171,12 @@ public final class MultibodyCommand {
             List<FakePlayerManager.FakeEntry> fakes = FakePlayerManager.spawnBodies(player, server, n - 1);
             MultibodySession session = new MultibodySession(player, fakes, mode);
             session.setRevive(revive);
+            session.setDamagePull(damagePull);
             MultibodySessions.create(session);
             session.splitWith(carry);
             carry.clear(); // 已全部发下去，别让 catch 兜底重复发一次
             MultibodySettings.putRevive(server, player.getUUID(), revive);
+            MultibodySettings.putDamagePull(server, player.getUUID(), damagePull);
             ctx.getSource().sendSuccess(() -> Component.literal(
                 "已重新摊分为 " + n + " 具身体（1/" + n + " 份）；周期 " + mode.describe()), false);
             return 1;
@@ -327,6 +337,25 @@ public final class MultibodyCommand {
         return 1;
     }
 
+    /**
+     * 受伤救场开关：on = 闲置分身受伤时把控制权拽过去（DESIGN §5 默认）/ off = 完全不拉人。
+     * 与 interval / revive 同待遇——**随时可写**（无会话则存档，enable 时生效）。
+     */
+    private static int setDamagePull(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        boolean flag = ctx.getInput().trim().endsWith(" on");
+        MultibodySession session = MultibodySessions.get(player.getUUID());
+        if (session != null) {
+            session.setDamagePull(flag);
+        }
+        MultibodySettings.putDamagePull(ctx.getSource().getServer(), player.getUUID(), flag);
+        final boolean applied = session != null;
+        ctx.getSource().sendSuccess(() -> Component.literal(
+            (flag ? "受伤救场：开（闲置分身被攻击时把控制权拽过去）" : "受伤救场：关（被攻击不切视角，照常在计时器到点时轮转）")
+                + (applied ? "（已生效）" : "（已保存，enable 时生效）")), false);
+        return 1;
+    }
+
     private static int status(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         MultibodySession session = MultibodySessions.get(player.getUUID());
@@ -335,9 +364,10 @@ public final class MultibodyCommand {
             return 1;
         }
         ctx.getSource().sendSuccess(() -> Component.literal(String.format(
-            "会话：%d 具分身 + %d 待复活 | 死亡路线：%s | 周期 %s | 距下次切换 %ds",
+            "会话：%d 具分身 + %d 待复活 | 死亡路线：%s | 受伤救场：%s | 周期 %s | 距下次切换 %ds",
             session.fakes().size(), session.revivings().size(),
             session.revive() ? "复活" : "阵亡",
+            session.damagePull() ? "开" : "关",
             session.mode().describe(), session.secondsUntilSwitch())), false);
         List<FakePlayerManager.FakeEntry> fakes = session.fakes();
         for (int i = 0; i < fakes.size(); i++) {

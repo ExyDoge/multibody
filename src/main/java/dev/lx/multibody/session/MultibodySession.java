@@ -53,6 +53,8 @@ public final class MultibodySession {
     private final List<RevivingBody> revivings = new ArrayList<>();
     /** 死亡路线（会话级）：true=复活（默认）/ false=阵亡留残渣 */
     private boolean revive = true;
+    /** 受伤救场开关（会话级）：true=闲置分身受伤把控制权拽过去（默认）/ false=不拉人 */
+    private boolean damagePull = true;
     private final Map<UUID, Integer> pullCooldownUntil = new HashMap<>();
     private int cursor = -1;
     private SwitchMode mode;
@@ -321,8 +323,11 @@ public final class MultibodySession {
         }
     }
 
-    /** 受伤救场（玩法 1）：闲置分身受伤 → 控制权跳到它身上（DESIGN.md §5） */
+    /** 受伤救场（玩法 1）：闲置分身受伤 → 控制权跳到它身上（DESIGN.md §5）；关掉则完全不拉人 */
     public void onFakeDamaged(FakePlayerManager.FakeEntry entry, MinecraftServer server) {
+        if (!damagePull) {
+            return;
+        }
         ServerPlayer fake = entry.player();
         if (fake.isDeadOrDying() || !self.isAlive()) {
             return; // 致死一击走死亡流程；真身不在场不拉
@@ -338,6 +343,15 @@ public final class MultibodySession {
         // ★ 延迟到本 tick 末尾执行：AFTER_DAMAGE 触发时击退尚未写入速度，
         //   立即换身会换到"挨打前"的速度（0.8.0 实测：KB 变成普通拳击力度）
         this.pendingPull = entry;
+    }
+
+    /** 受伤救场开关（/multibody damagepull）：true = 闲置分身受伤把控制权拽过去（DESIGN §5 默认） */
+    public boolean damagePull() {
+        return damagePull;
+    }
+
+    public void setDamagePull(boolean flag) {
+        this.damagePull = flag;
     }
 
     private static void applyCaps(ServerPlayer body, double maxHealth, double speed, double blockReach, double entityReach) {

@@ -34,8 +34,9 @@ public final class MultibodySessions {
             return;
         }
         session.mergeBack();
-        // 死亡路线当前值落盘为默认值（与 interval 同待遇：关会话后仍记得你选过什么）
+        // 死亡路线 / 救场开关当前值落盘为默认值（与 interval 同待遇：关会话后仍记得你选过什么）
         MultibodySettings.putRevive(server, owner, session.revive());
+        MultibodySettings.putDamagePull(server, owner, session.damagePull());
         // 显式关会话 = 不要了：顺带作废可能残留的挂起快照
         MultibodyPersist.forget(server, owner);
         for (FakePlayerManager.FakeEntry e : session.fakes()) {
@@ -61,12 +62,14 @@ public final class MultibodySessions {
         try {
             MultibodyPersist.suspend(session, server);
             MultibodySettings.putRevive(server, owner, session.revive());
+            MultibodySettings.putDamagePull(server, owner, session.damagePull());
             return true;
         } catch (Throwable t) {
             Multibody.LOGGER.error("[multibody] suspend failed, falling back to full merge: {}", owner, t);
             MultibodyPersist.forget(server, owner);
             session.mergeBack();
             MultibodySettings.putRevive(server, owner, session.revive());
+            MultibodySettings.putDamagePull(server, owner, session.damagePull());
             for (FakePlayerManager.FakeEntry e : session.fakes()) {
                 try {
                     FakePlayerManager.removeOne(server, e);

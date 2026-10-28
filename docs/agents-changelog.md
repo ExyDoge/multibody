@@ -3,7 +3,16 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
-## 2026-10-28 · 1.2.3 背包容量按余数摊开（enable 不再凭空少格）
+## 2026-10-28 · 1.3.0 新增 `/multibody damagepull on|off`
+
+- **为什么**：DESIGN §5 把「受伤救场」定为玩法 1，但一直是写死常开、无从关闭——玩家想安安稳稳按计时器轮转时没法选。
+  开关与 interval / revive 同待遇（随时可写、无会话则存档、enable 时读回）。
+- **上下文影响**：①修掉一个**顺带发现的旧 bug**——恢复挂起会话时没把 `revive` 读回 session，
+  于是 session 用默认值 true，下一次挂起就把玩家选的 off 覆盖掉。现在 restore 会读回 revive 与 damagePull，
+  **以后给会话加任何「开关型」字段，都要同时补 restore 的读取**，否则会被默认值抹掉。
+  ②救场抑制窗口写死 4s（`PULL_COOLDOWN_TICKS=80`），那是待办 4「config/multibody.json」的
+  `damage_pull_suppress_sec`，本轮没动。
+
 
 - **为什么**：之前每具身体容量 = owner/n（double，usable=floor），36/8 = 4.5 → 每具 4 格 = 32，
   **凭空少 4 格**；背包塞满时 `/multibody enable 8` 当场把物品吐到地上（用户实测爆仓）。

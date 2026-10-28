@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.2.3+26.3`** —— 玩法闭环 + 挂起恢复 + `/multibody count`）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.3.0+26.3`** —— 玩法闭环 + 挂起恢复 + `count` / `damagepull`）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -169,6 +169,13 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-28（1.3.0，新增 `/multibody damagepull on|off`）**：待办 3。救场原来是写死常开，
+  现在可关（关掉后只剩计时器轮转）；开关按 interval / revive 的老规矩——随时可写、无会话存 settings、
+  enable 读回，并在 `status` 里显示。
+  - 🔴 **顺带修掉一个真 bug**：恢复挂起会话时没把 `revive` 读回会话对象 → 用默认 true，
+    下一次挂起就把玩家选的「阵亡」覆盖成「复活」。现在 restore 读回 `revive` + `damagePull`。
+    **以后会话加任何开关型字段，都要同时补 restore 的读取**（默认值会静默抹掉玩家选择）。
+  - 救场抑制窗口仍写死 4s（`PULL_COOLDOWN_TICKS`），归待办 4 的 `damage_pull_suppress_sec`。
 - **2026-10-28（1.2.3，enable 凭空少格 → 满背包爆仓）**：容量原本每具 = owner/n（double，usable=floor），
   36/8 = 4.5 → 每具 4 格共 32，**凭空少 4 格**；背包塞满时 `/multibody enable 8` 就把物品吐地上。
   修 = 按 `floor(总/n)` 摊 + **余数逐具补 1 格**，小数尾巴挂第 0 具，Σ 恰好等于 owner 总量，
@@ -518,8 +525,8 @@ M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.4 维护修复与验收�
 1. ~~**§9 持久化完全体**（下线挂起 / 关服恢复）~~ → **1.1.5 落地、1.1.6 补齐移速**，
    进出世界已验收（分身位置/血/背包/饥饿/移速均保持）。
    剩余小尾巴：待复活槽目前是「挂起时物质化」，真·冻结 reviving 快照留待后续
-2. ~~**§8 命令**：`/multibody count <n>`~~ → **1.2.0 实现、1.2.1/1.2.2 修物品搬运，待复测**
-3. **§8 命令**：`/multibody damagepull on|off`——救场现写死常开、抑制写死 4 秒（下一件）
+2. ~~**§8 命令**：`/multibody count <n>`~~ → **1.2.0 实现、1.2.1/1.2.2/1.2.3 修物品搬运与容量，已验收**
+3. ~~**§8 命令**：`/multibody damagepull on|off`~~ → **1.3.0 已实现，待实测**（抑制秒数仍写死 4s）
 4. **§8 配置**：`config/multibody.json`（12 个配置项集中管理，现散在命令与世界根 JSON）
 5. **§5 玩法**：random_order 随机切换顺序（现只有固定轮转）
 6. **§3 玩法**：split_attributes 可选属性池（攻击力/攻速/跳跃/挖掘速度/step_height/
