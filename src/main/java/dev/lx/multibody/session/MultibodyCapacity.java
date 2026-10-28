@@ -98,6 +98,11 @@ public final class MultibodyCapacity {
         CAPS.remove(body);
     }
 
+    /** 换世界（新 server 实例）清空运行时注册表 */
+    public static void clearAll() {
+        CAPS.clear();
+    }
+
     /** 每 tick：所有持有缩水容量的在线身体执行不变式（含 disable 后的真身） */
     public static void tickAll(MinecraftServer server) {
         if (CAPS.isEmpty()) {

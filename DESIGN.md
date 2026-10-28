@@ -241,8 +241,8 @@ MultibodySession（每玩家一份）
 |---|---|
 | 闲置分身死亡（被怪打/摔/岩浆） | 走上方死亡两路线：R = 标记 reviving 等轮次；N = 原版掉落 + 属性残渣（1/2 最大生命）落地 |
 | 当前操控的身体死亡 | 原版死亡屏 → 重生 → **换到下一具身体继续**（灵魂互换，谁都不退场）：真身接管那具分身，分身留在**真身自己的重生点**上持有真身那份份额。轮转回到它即"轮回主视角"。**R 路线不消耗份额**；N 路线的语义与闲置分身阵亡一致——那具身体**整具消散**（移出轮转），死亡前 cap 折半凝成残渣留在死亡点（一半可拾回、一半真损失）。全灭且无 reviving = 正常 game over，会话关闭 |
-| 玩家下线 | 会话挂起：假人状态并入 `PersistentState` 快照、假人 discard；上线重建所有假人（含 activeIndex 恢复） |
-| 服务器关闭 | `SERVER_STOPPING`：全部活槽状态写快照 → 真身合并回收 → 假人清除；下次启动读快照恢复 |
+| 玩家下线 | 会话**挂起**（1.1.5）：不合并份额。每个假人的完整状态走**原版 playerdata** 落盘（UUID 确定性）、实体拆除；multibody 元信息写世界根 `multibody-sessions.json`。上线时重建假人、读回状态，会话原样续上 |
+| 服务器关闭 | `SERVER_STOPPING`：逐会话同一套挂起（**不是**合并回收）；下次启动、该玩家进世界时恢复 |
 | 传送门 | 真身过门后槽位照常（跨维度切换 = 原版跨维度 TP）；假人留在原维度各自站桩 |
 | 睡觉 | 当前操控的身体可以睡 = 给**那具身体**设重生点（重生点随灵魂互换，§5）；假人从不睡觉 → 睡眠占比凑不齐，**睡觉只存点不跳夜**（原版语义，接受；要跳夜 /time set，后续可做"假人视作已睡"的 mixin） |
 | 其他玩家视角 | 看到 x 个同肤玩家各站一处 + tab 多 x-1 人（接受，自用 mod 不追求隐蔽） |
@@ -273,14 +273,24 @@ MultibodySession（每玩家一份）
   `damage_pull_suppress_sec=4`、`revive_default=true`、`essence_despawn_sec=300`、
   `split_attributes=[]`（可选属性池白名单）、`attribute_floors`（近 0 保底表）。
 
-## 9. 持久化
+## 9. 持久化（1.1.5 落地）
 
 - 运行时：`Map<UUID, MultibodySession>` 挂在 server 上。
-- 跨会话：`PersistentState`（`world/data/multibody.dat`）存会话元数据 +
-  下线/关服时刻的槽位快照（生命/饥饿/XP/背包 NBT/位置/药水/alive）。
-- 真身（active 槽）随原版 playerdata 自然保存，不重复存。
-- 孤儿防护：假人 UUID 不落 playerdata（§6 mixin 豁免）；若异常路径残留，
-  启动时按"本 mod 生成 UUID 的前缀/标记"扫描清理。
+- **挂起 = 两层存档，不合并份额**（`MultibodyPersist`）：
+  - **身体状态 → 原版 playerdata**：假人 UUID 是 `owner + slot` 派生的确定性 UUID；挂起那一刻
+    临时放开存盘豁免（`SAVE_ALLOWED`），让 `PlayerList.remove` 内部那次 `save(player)` 把
+    属性基值 / 血 / 饥饿 / 经验 / 效果 / 背包 / 重生点 / 位置维度全写进 `<uuid>.dat`。
+    恢复时 `loadPlayerData` + `TagValueInput` + `Entity.load` 原样读回，再 `placeNewPlayer` 入场。
+  - **multibody 元信息 → 世界根 `multibody-sessions.json`**：槽位 / 名字 / 每具身体的饥饿上限与
+    背包格数（这两份只在运行时注册表里，.dat 不含）/ 周期 / 轮转游标 / 剩余计时 /
+    **启用前属性基值**（mergeBack 的封顶依据，丢了会一合并就永久缩水）。
+- 真身（active 槽）随原版 playerdata 自然保存，不重复存——它那份 cap 本来就在自己的 .dat 里。
+- 兜底：挂起抛异常 → 退回旧的「完整合并回收」并作废快照；恢复时某个 .dat 丢了 → 跳过该身体，
+  全丢则关掉快照并提示 `/multibody reset`。
+- **已知简化**：待复活槽（reviving）没有实体，挂起时先物质化成假人放在它的存档点上——
+  等价于「离线期间它自己复活了」。真·冻结 reviving 需要单独序列化快照，留待后续。
+- 孤儿防护：假人 UUID 平时不落 playerdata（§6 mixin 豁免）；`/multibody disable`、`/multibody reset`、
+  手动 `enable` 都会作废挂起快照，`reset` 还会逐槽删掉假人 .dat / advancements / stats。
 
 ## 10. Mixin / 注入点清单（尽量少）
 

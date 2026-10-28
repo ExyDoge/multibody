@@ -9,7 +9,14 @@ import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.players.NameAndId;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -40,8 +47,10 @@ import java.util.UUID;
 public final class FakePlayerManager {
     /** 全部分身，tick 驱动用 */
     private static final List<FakeEntry> ALL = new ArrayList<>();
-    /** 假人 UUID 集（isFake 判定用：进度屏蔽等） */
+    /** 假人 UUID 集（isFake 判定用：进度屏蔽 / 存盘豁免等） */
     private static final Set<UUID> FAKE_UUIDS = new HashSet<>();
+    /** 临时放开存盘的假人（只用于会话挂起：那一刻我们要它们的 playerdata 落盘） */
+    private static final Set<UUID> SAVE_ALLOWED = new HashSet<>();
 
     public record FakeEntry(ServerPlayer player, MockConnection connection, int slot) {}
 
@@ -101,6 +110,8 @@ public final class FakePlayerManager {
 
         MockConnection connection = new MockConnection();
         CommonListenerCookie cookie = CommonListenerCookie.createInitial(fakeProfile, false);
+        // 先登记 UUID 再入场：placeNewPlayer 内部会触发 JOIN 事件，回调里要认得出这是假人
+        FAKE_UUIDS.add(fakeUuid);
         // 原版完整入场：内部重建 handler、广播 tab 列表（皮肤渲染的前提）、level.addNewPlayer 入世界
         server.getPlayerList().placeNewPlayer(connection, fake, cookie);
         // 构造器默认取世界默认游戏模式（可能为创造）——对齐主人当前模式
@@ -108,7 +119,6 @@ public final class FakePlayerManager {
         // 移动校验基准对齐出生位（handler 的 firstGood/lastGood 默认 (0,0,0)，
         // 不对齐的话首个 accept 会被"moved too quickly"弹回成死循环）
         fake.connection.resetPosition();
-        FAKE_UUIDS.add(fakeUuid);
         Multibody.LOGGER.info("[multibody] fake spawned: slot={} uuid={} name={}", slot, fakeUuid, fakeName);
         return new FakeEntry(fake, connection, slot);
     }
@@ -213,6 +223,57 @@ public final class FakePlayerManager {
         return entry;
     }
 
+    /**
+     * 会话恢复：按确定性 UUID 从**原版 playerdata** 读回这份身体，重建假人并入场。
+     * 属性基值（LivingEntity 会把 attributes 一起存）/ 血 / 饥饿 / 经验 / 效果 / 背包 /
+     * 重生点 / 位置维度全在 .dat 里；这里只补 multibody 自己的两份 registry。
+     */
+    public static FakeEntry restoreFromPlayerData(ServerPlayer owner, MinecraftServer server,
+                                                  int slot, UUID uuid, String name,
+                                                  int hungerCap, double capacity) {
+        ServerLevel level = owner.level();
+        java.util.Optional<CompoundTag> tag = server.getPlayerList().loadPlayerData(new NameAndId(uuid, name));
+        if (tag.isPresent()) {
+            try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(Multibody.LOGGER)) {
+                ValueInput input = TagValueInput.create(reporter, server.registryAccess(), tag.get());
+                ResourceKey<Level> dim = input.read(ServerPlayer.SavedPosition.MAP_CODEC)
+                    .flatMap(ServerPlayer.SavedPosition::dimension).orElse(null);
+                ServerLevel resolved = dim == null ? null : server.getLevel(dim);
+                if (resolved != null) {
+                    level = resolved;
+                }
+            } catch (Throwable t) {
+                Multibody.LOGGER.warn("[multibody] restore: read dimension failed for {}", name, t);
+            }
+        } else {
+            Multibody.LOGGER.warn("[multibody] restore: playerdata missing for fake {} ({})", name, uuid);
+        }
+        GameProfile profile = new GameProfile(uuid, name, copySkins(owner.getGameProfile()));
+        ServerPlayer fake = new ServerPlayer(server, level, profile, withMinimalViewDistance(owner.clientInformation()));
+        if (tag.isPresent()) {
+            try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(Multibody.LOGGER)) {
+                fake.load(TagValueInput.create(reporter, server.registryAccess(), tag.get()));
+            } catch (Throwable t) {
+                Multibody.LOGGER.warn("[multibody] restore: load playerdata failed for {}", name, t);
+            }
+        }
+        MockConnection connection = new MockConnection();
+        CommonListenerCookie cookie = CommonListenerCookie.createInitial(profile, false);
+        FAKE_UUIDS.add(uuid);
+        server.getPlayerList().placeNewPlayer(connection, fake, cookie);
+        fake.setGameMode(owner.gameMode.getGameModeForPlayer());
+        fake.connection.resetPosition();
+        dev.lx.multibody.session.MultibodyHunger.set(uuid, hungerCap);
+        dev.lx.multibody.session.MultibodyCapacity.set(uuid, capacity);
+        fake.setHealth(Math.min(fake.getHealth(), fake.getMaxHealth()));
+        dev.lx.multibody.session.MultibodyCapacity.enforce(fake);
+        FakeEntry entry = new FakeEntry(fake, connection, slot);
+        ALL.add(entry);
+        Multibody.LOGGER.info("[multibody] fake restored: slot={} uuid={} name={} at=({}, {}, {})",
+            slot, uuid, name, fake.getX(), fake.getY(), fake.getZ());
+        return entry;
+    }
+
     /** 快照里床所在维度优先；床被拆/维度没了退回主人当前维度 */
     private static ServerLevel resolveLevel(MinecraftServer server, dev.lx.multibody.session.RevivingBody rb, ServerPlayer self) {
         ServerPlayer.RespawnConfig rc = rb.respawnConfig();
@@ -264,6 +325,25 @@ public final class FakePlayerManager {
                     player.getYRot(), player.getXRot());
                 return;
             }
+        }
+    }
+
+    /** 该假人此刻是否允许写 playerdata（平时恒 false，只有挂起那一下放开） */
+    public static boolean isSaveAllowed(UUID uuid) {
+        return SAVE_ALLOWED.contains(uuid);
+    }
+
+    /**
+     * 会话挂起专用：允许这一次存盘 → 走原版 remove（内部先 save(player) 写 .dat）→ 摘注册表。
+     * 平时假人不落盘（MixinPlayerList 豁免），只有挂起时要把它们的完整状态留给下次登录。
+     */
+    public static void saveAndRemove(MinecraftServer server, FakeEntry e) {
+        UUID uuid = e.player().getUUID();
+        SAVE_ALLOWED.add(uuid);
+        try {
+            removeOne(server, e);
+        } finally {
+            SAVE_ALLOWED.remove(uuid);
         }
     }
 

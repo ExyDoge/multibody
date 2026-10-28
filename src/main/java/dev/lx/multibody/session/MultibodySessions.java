@@ -36,6 +36,8 @@ public final class MultibodySessions {
         session.mergeBack();
         // 死亡路线当前值落盘为默认值（与 interval 同待遇：关会话后仍记得你选过什么）
         MultibodySettings.putRevive(server, owner, session.revive());
+        // 显式关会话 = 不要了：顺带作废可能残留的挂起快照
+        MultibodyPersist.forget(server, owner);
         for (FakePlayerManager.FakeEntry e : session.fakes()) {
             FakePlayerManager.removeOne(server, e);
         }
@@ -46,28 +48,45 @@ public final class MultibodySessions {
         SESSIONS.remove(owner);
     }
 
-    /** owner 掉线/退世界：按 disable 语义完整回收（mergeBack 合并回真身后随原版存盘），不留悬空引用 */
-    public static void onOwnerDisconnect(UUID owner, MinecraftServer server) {
-        if (!SESSIONS.containsKey(owner)) {
-            return;
+    /**
+     * 会话挂起（DESIGN.md §9）：**不合并份额**，把每个身体的完整状态落到原版 playerdata
+     * + 元信息 JSON，下次该玩家进世界时由 MultibodyPersist.restore 原样续上。
+     * 失败时退化为旧的「完整合并回收」——宁可少一层体验，不能丢档。
+     */
+    public static boolean suspend(UUID owner, MinecraftServer server) {
+        MultibodySession session = SESSIONS.remove(owner);
+        if (session == null) {
+            return false;
         }
         try {
-            remove(owner, server);
+            MultibodyPersist.suspend(session, server);
+            MultibodySettings.putRevive(server, owner, session.revive());
+            return true;
         } catch (Throwable t) {
-            Multibody.LOGGER.error("[multibody] session close on owner disconnect failed: {}", owner, t);
-            removeQuietly(owner);
+            Multibody.LOGGER.error("[multibody] suspend failed, falling back to full merge: {}", owner, t);
+            MultibodyPersist.forget(server, owner);
+            session.mergeBack();
+            MultibodySettings.putRevive(server, owner, session.revive());
+            for (FakePlayerManager.FakeEntry e : session.fakes()) {
+                try {
+                    FakePlayerManager.removeOne(server, e);
+                } catch (Throwable cleanup) {
+                    Multibody.LOGGER.warn("[multibody] cleanup after failed suspend threw", cleanup);
+                }
+            }
+            return false;
         }
     }
 
-    /** 关服：逐会话走 disable 同款完整回收（旧 clear() 直接丢会话 → 真身带着分份 cap 存盘掉数据），再清注册表 */
-    public static void closeAll(MinecraftServer server) {
+    /** owner 掉线/退世界：挂起会话（状态落盘，下次进世界恢复） */
+    public static void onOwnerDisconnect(UUID owner, MinecraftServer server) {
+        suspend(owner, server);
+    }
+
+    /** 关服：全部会话挂起（状态进 playerdata + JSON，下次启动可恢复），再清注册表 */
+    public static void suspendAll(MinecraftServer server) {
         for (UUID owner : List.copyOf(SESSIONS.keySet())) {
-            try {
-                remove(owner, server);
-            } catch (Throwable t) {
-                Multibody.LOGGER.error("[multibody] session close on server stop failed: {}", owner, t);
-                SESSIONS.remove(owner);
-            }
+            suspend(owner, server);
         }
         clear();
     }

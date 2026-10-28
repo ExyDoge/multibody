@@ -70,6 +70,8 @@ public final class MultibodyCommand {
                 ctx.getSource().sendSuccess(() -> Component.literal("1 具身体 = 无分身，未启用"), false);
                 return 1;
             }
+            // 手动 enable = 全新会话：作废可能残留的挂起快照，免得上线时被旧会话顶掉
+            dev.lx.multibody.session.MultibodyPersist.forget(ctx.getSource().getServer(), player.getUUID());
             List<FakePlayerManager.FakeEntry> fakes = FakePlayerManager.spawnBodies(player, ctx.getSource().getServer(), count - 1);
             SwitchMode mode = MultibodySettings.loadOrDefault(ctx.getSource().getServer(), player.getUUID(), SwitchMode.fixed(DEFAULT_INTERVAL_SEC));
             MultibodySession session = new MultibodySession(player, fakes, mode);
@@ -166,6 +168,8 @@ public final class MultibodyCommand {
         MultibodyCapacity.clear(player.getUUID());
         MultibodySettings.putCapacity(server, player.getUUID(), 36.0);
         MultibodyCapacity.enforce(player);
+        // 挂起快照一并作废：否则下次进世界又被旧会话顶回去
+        dev.lx.multibody.session.MultibodyPersist.forget(server, player.getUUID());
         int purged = purgeFakeData(server, player.getUUID());
         final int count = purged;
         ctx.getSource().sendSuccess(() -> Component.literal(

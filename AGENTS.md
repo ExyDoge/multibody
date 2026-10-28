@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.1.4+26.3`** —— 玩法闭环 + 维护波修复 + 关服/下线完整回收 + 掉线回收线程安全）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.1.5+26.3`** —— 玩法闭环 + 维护波修复 + 关服/下线**挂起恢复**）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -164,6 +164,20 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-28（1.1.5，§9 持久化完全体：下线/关服挂起 + 进世界恢复）**：1.1.4 验收通过后做待办 1。
+  语义变了 —— **下线/关服不再 mergeBack**，而是把会话「挂起」：
+  - 每个假人的完整状态直接走**原版 playerdata**（UUID 确定性，天生对得上）。平时假人不落盘，
+    挂起那一刻由 `FakePlayerManager.saveAndRemove` 临时放开豁免（`SAVE_ALLOWED`，MixinPlayerList 认它），
+    `PlayerList.remove` 内部那次 `save(player)` 就把属性基值/血/饥饿/经验/效果/背包/重生点/位置维度写进 .dat。
+  - multibody 元信息写世界根 `multibody-sessions.json`：槽位/名字/**每具身体的饥饿上限与格数**
+    （这两份只在运行时注册表里，.dat 不含）/周期/游标/剩余计时/**启用前属性基值**（mergeBack 的封顶依据）。
+  - 恢复 = `JOIN` → 切回主线程 → 读 .dat（`loadPlayerData` + `TagValueInput` + `Entity.load`）→
+    重建假人 → 回填注册表与游标 → 会话续上；真身那份 cap 本来就在自己的 .dat 里，不用动。
+  - 兜底：挂起抛异常 → 退回旧的完整合并回收并作废快照；恢复时 .dat 缺失 → 跳过该身体，全丢则关快照并提示 reset。
+  - `/multibody disable`、`/multibody reset`、手动 `enable` 都会作废残留快照；`SERVER_STOPPING` 额外清空
+    三张运行时注册表（换世界是同一个 JVM，不清会串档）。
+  - **已知简化**：待复活槽没有实体，挂起时先物质化成假人放在它的存档点上（= 离线期间它自己复活了）。
+    真·冻结 reviving 需要单独序列化快照，留待后续。
 - **2026-10-28（1.1.4，1.1.3 实测报错的根因修复）**：1.1.3 行为验收通过、强杀 javaw **不会**缩水；
   但用户退出游戏时日志刷 `FileAlreadyExistsException`（同一个假人 .dat 被并发 rename，重试 10 次后
   `aborting, progress might be lost`）。三个根因，都是「顺序/线程」问题：
@@ -463,8 +477,8 @@ M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.4 维护修复与验收�
 1.1.4 只消日志噪音与写盘竞争，行为零变化）。
 以下按优先级：
 
-1. **§9 持久化完全体**：下线挂起 / 关服恢复（PersistentState 快照，重进世界 / 重启后恢复会话）。
-   1.1.3 已做保守版：下线/关服 = 自动 disable（mergeBack 回真身不丢档），但会话本身不恢复
+1. ~~**§9 持久化完全体**（下线挂起 / 关服恢复）~~ → **1.1.5 已落地，待实测**。
+   剩余小尾巴：待复活槽目前是「挂起时物质化」，真·冻结 reviving 快照留待后续
 2. **§8 命令**：`/multibody count <n>`——回收后重摊分（现只能 disable 再 enable）
 3. **§8 命令**：`/multibody damagepull on|off`——救场现写死常开、抑制写死 4 秒
 4. **§8 配置**：`config/multibody.json`（12 个配置项集中管理，现散在命令与世界根 JSON）

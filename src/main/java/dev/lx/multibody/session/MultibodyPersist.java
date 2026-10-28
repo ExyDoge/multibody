@@ -1,0 +1,204 @@
+package dev.lx.multibody.session;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import dev.lx.multibody.Multibody;
+import dev.lx.multibody.fake.FakePlayerManager;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.storage.LevelResource;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * 会话挂起 / 恢复（DESIGN.md §9）。下线或关服时**不再合并份额**，改成：
+ * ①每个活身体的完整状态直接走**原版 playerdata** 落盘——假人 UUID 是 owner+slot 派生的
+ *   确定性 UUID，所以天生能对得上；存盘豁免只在挂起这一刻放开（平时照旧不落 .dat）。
+ * ②multibody 自己的元信息（槽位 / 名字 / 饥饿上限 / 格数 / 周期 / 游标 / 启用前基值）
+ *   写世界根 multibody-sessions.json。
+ * 下次该玩家进世界 → 按 JSON 重建假人、从 .dat 读回状态 → 会话原样续上。
+ *
+ * 待复活槽（reviving）没有实体，挂起时先**物质化**成假人（等价于离线期间它自己复活到存档点）
+ * ——这是本版的已知简化，真·冻结 reviving 状态需要单独序列化快照，留待后续。
+ */
+public final class MultibodyPersist {
+    private static final Gson GSON = new Gson();
+    private static final JsonObject SESSIONS = new JsonObject();
+    private static Path file = null;
+    private static boolean loaded = false;
+
+    private MultibodyPersist() {}
+
+    /** 是否存有该玩家的挂起会话 */
+    public static boolean has(MinecraftServer server, UUID owner) {
+        open(server);
+        return SESSIONS.has(owner.toString());
+    }
+
+    /** 清掉挂起快照（enable / reset / 恢复成功后） */
+    public static void forget(MinecraftServer server, UUID owner) {
+        open(server);
+        if (SESSIONS.remove(owner.toString()) != null) {
+            save();
+        }
+    }
+
+    /**
+     * 挂起会话：写 JSON + 让每个假人的 playerdata 落盘 + 移除实体。
+     * **不合并份额**——真身自己的 .dat 此刻就带着它那份 cap，原样留着。
+     */
+    public static void suspend(MultibodySession session, MinecraftServer server) {
+        UUID owner = session.self().getUUID();
+        List<FakePlayerManager.FakeEntry> bodies = new ArrayList<>(session.fakes());
+        // 待复活槽先物质化成实体，否则这一份份额无处可存（丢档）
+        for (RevivingBody rb : session.revivings()) {
+            try {
+                bodies.add(FakePlayerManager.reviveBody(session.self(), rb, server));
+            } catch (Throwable t) {
+                Multibody.LOGGER.warn("[multibody] suspend: materialize reviving slot {} failed (dropped)", rb.slot(), t);
+            }
+        }
+        JsonObject o = new JsonObject();
+        o.addProperty("modeMin", session.mode().minTicks());
+        o.addProperty("modeMax", session.mode().maxTicks());
+        o.addProperty("cursor", session.cursor());
+        o.addProperty("ticks", Math.max(1, session.ticksUntilSwitch()));
+        o.addProperty("preMaxHealth", session.preMaxHealth());
+        o.addProperty("preSpeed", session.preSpeed());
+        o.addProperty("preBlockReach", session.preBlockReach());
+        o.addProperty("preEntityReach", session.preEntityReach());
+        o.addProperty("selfHunger", MultibodyHunger.capOf(owner));
+        o.addProperty("selfCapacity", MultibodyCapacity.capOf(owner));
+        JsonArray arr = new JsonArray();
+        for (FakePlayerManager.FakeEntry e : bodies) {
+            JsonObject b = new JsonObject();
+            b.addProperty("slot", e.slot());
+            b.addProperty("uuid", e.player().getUUID().toString());
+            b.addProperty("name", e.player().getGameProfile().name());
+            b.addProperty("hunger", MultibodyHunger.capOf(e.player()));
+            b.addProperty("capacity", MultibodyCapacity.capOf(e.player()));
+            arr.add(b);
+        }
+        o.add("bodies", arr);
+        SESSIONS.add(owner.toString(), o);
+        save();
+        // 元信息先落盘，再让实体退出：中途崩也留得下可恢复的记录
+        for (FakePlayerManager.FakeEntry e : bodies) {
+            try {
+                FakePlayerManager.saveAndRemove(server, e);
+            } catch (Throwable t) {
+                Multibody.LOGGER.warn("[multibody] suspend: remove fake {} failed", e.player().getUUID(), t);
+            }
+        }
+        Multibody.LOGGER.info("[multibody] session suspended: owner={} bodies={}", owner, bodies.size());
+    }
+
+    /** 进世界时恢复挂起会话；没快照 / 已在会话中则 no-op */
+    public static boolean restore(ServerPlayer owner, MinecraftServer server) {
+        UUID ownerId = owner.getUUID();
+        open(server);
+        JsonElement el = SESSIONS.get(ownerId.toString());
+        if (el == null || !el.isJsonObject()) {
+            return false;
+        }
+        if (MultibodySessions.has(ownerId)) {
+            // 会话还活着（不该发生）：以活的为准，快照作废
+            forget(server, ownerId);
+            return false;
+        }
+        JsonObject o = el.getAsJsonObject();
+        List<FakePlayerManager.FakeEntry> fakes = new ArrayList<>();
+        JsonArray arr = o.getAsJsonArray("bodies");
+        if (arr != null) {
+            for (JsonElement be : arr) {
+                JsonObject b = be.getAsJsonObject();
+                try {
+                    fakes.add(FakePlayerManager.restoreFromPlayerData(owner, server,
+                        b.get("slot").getAsInt(),
+                        UUID.fromString(b.get("uuid").getAsString()),
+                        b.get("name").getAsString(),
+                        b.get("hunger").getAsInt(),
+                        b.get("capacity").getAsDouble()));
+                } catch (Throwable t) {
+                    Multibody.LOGGER.error("[multibody] restore: rebuild fake failed", t);
+                }
+            }
+        }
+        // 真身自己那份 cap 注册表也丢了（运行时表），从快照补回
+        MultibodyHunger.set(ownerId, o.get("selfHunger").getAsInt());
+        MultibodyCapacity.set(ownerId, o.get("selfCapacity").getAsDouble());
+        if (fakes.isEmpty()) {
+            // .dat 全丢（被 reset 清过 / 存盘失败）：如实告知，别造一个 1 身会话出来
+            forget(server, ownerId);
+            owner.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                "⚠ 多身会话恢复失败（分身存档已丢失），属性按当前值保留——/multibody reset 可回到原版默认"));
+            return false;
+        }
+        SwitchMode mode = new SwitchMode(o.get("modeMin").getAsInt(), o.get("modeMax").getAsInt());
+        MultibodySession session = MultibodySession.restored(owner, fakes, mode,
+            o.get("preMaxHealth").getAsDouble(), o.get("preSpeed").getAsDouble(),
+            o.get("preBlockReach").getAsDouble(), o.get("preEntityReach").getAsDouble(),
+            o.get("cursor").getAsInt(), o.get("ticks").getAsInt());
+        MultibodySessions.create(session);
+        forget(server, ownerId);
+        MultibodyCapacity.enforce(owner);
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            MultibodyCapacity.enforce(e.player());
+        }
+        owner.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+            "✦ 多身会话已恢复：" + (fakes.size() + 1) + " 具身体，周期 " + mode.describe()));
+        Multibody.LOGGER.info("[multibody] session restored: owner={} bodies={}", ownerId, fakes.size() + 1);
+        return true;
+    }
+
+    /** 换世界（新 server 实例）清缓存 */
+    public static void reset() {
+        SESSIONS.entrySet().clear();
+        file = null;
+        loaded = false;
+    }
+
+    private static void open(MinecraftServer server) {
+        if (file == null) {
+            file = server.getWorldPath(LevelResource.ROOT).resolve("multibody-sessions.json");
+        }
+        loadIfPresent();
+    }
+
+    private static void loadIfPresent() {
+        if (loaded) {
+            return;
+        }
+        loaded = true;
+        try {
+            if (!Files.exists(file)) {
+                return;
+            }
+            JsonObject root = GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), JsonObject.class);
+            if (root == null) {
+                return;
+            }
+            for (var e : root.entrySet()) {
+                SESSIONS.add(e.getKey(), e.getValue());
+            }
+        } catch (Exception ex) {
+            Multibody.LOGGER.warn("[multibody] sessions load failed", ex);
+        }
+    }
+
+    private static void save() {
+        try {
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, GSON.toJson(SESSIONS), StandardCharsets.UTF_8);
+        } catch (Exception ex) {
+            Multibody.LOGGER.warn("[multibody] sessions save failed", ex);
+        }
+    }
+}

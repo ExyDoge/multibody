@@ -349,6 +349,51 @@ public final class MultibodySession {
         return revive;
     }
 
+    // —— 挂起 / 恢复（MultibodyPersist）用的读写口 ——
+
+    public int cursor() {
+        return cursor;
+    }
+
+    public int ticksUntilSwitch() {
+        return ticksUntilSwitch;
+    }
+
+    public double preMaxHealth() {
+        return preMaxHealth;
+    }
+
+    public double preSpeed() {
+        return preSpeed;
+    }
+
+    public double preBlockReach() {
+        return preBlockReach;
+    }
+
+    public double preEntityReach() {
+        return preEntityReach;
+    }
+
+    /**
+     * 从挂起快照重建会话。各身体的实体状态都在它们自己的 .dat 里，
+     * 这里只回填轮转游标 / 剩余计时 / **启用前基值**——后者是 mergeBack 的封顶依据，
+     * 丢了会把「合并上限」当成当前分份值，一合并就永久缩水。
+     */
+    public static MultibodySession restored(ServerPlayer self, List<FakePlayerManager.FakeEntry> fakes,
+                                            SwitchMode mode, double preMaxHealth, double preSpeed,
+                                            double preBlockReach, double preEntityReach,
+                                            int cursor, int ticksUntilSwitch) {
+        MultibodySession session = new MultibodySession(self, fakes, mode);
+        session.preMaxHealth = preMaxHealth;
+        session.preSpeed = preSpeed;
+        session.preBlockReach = preBlockReach;
+        session.preEntityReach = preEntityReach;
+        session.cursor = cursor;
+        session.ticksUntilSwitch = Math.max(1, ticksUntilSwitch);
+        return session;
+    }
+
     public List<RevivingBody> revivings() {
         return List.copyOf(revivings);
     }

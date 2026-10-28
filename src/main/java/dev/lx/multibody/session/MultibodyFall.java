@@ -38,6 +38,11 @@ public final class MultibodyFall {
         PEAKS.remove(body);
     }
 
+    /** 换世界（新 server 实例）清空运行时注册表 */
+    public static void clearAll() {
+        PEAKS.clear();
+    }
+
     public static void swap(UUID a, UUID b) {
         Double pa = PEAKS.get(a), pb = PEAKS.get(b);
         if (pb != null) {

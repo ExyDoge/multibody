@@ -5,6 +5,9 @@ import dev.lx.multibody.fake.FakePlayerManager;
 import dev.lx.multibody.session.MultibodyCapacity;
 import dev.lx.multibody.session.MultibodySession;
 import dev.lx.multibody.session.MultibodySessions;
+import dev.lx.multibody.session.MultibodyFall;
+import dev.lx.multibody.session.MultibodyHunger;
+import dev.lx.multibody.session.MultibodyPersist;
 import dev.lx.multibody.session.MultibodySettings;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -29,17 +32,29 @@ public class Multibody implements ModInitializer {
         ServerTickEvents.END_SERVER_TICK.register(MultibodySessions::tickAll);
         ServerTickEvents.END_SERVER_TICK.register(MultibodyCapacity::tickAll);
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
-            // 逐会话走 disable 同款回收（mergeBack → 真身带合并态存盘），再兜底清扫漏网假人
-            MultibodySessions.closeAll(server);
+            // 逐会话挂起：状态进各身体的 playerdata + 元信息 JSON，下次启动/进世界恢复（§9）
+            MultibodySessions.suspendAll(server);
             FakePlayerManager.shutdown(server);
+            MultibodyPersist.reset();
             MultibodySettings.reset();
+            MultibodyHunger.clearAll();
+            MultibodyCapacity.clearAll();
+            MultibodyFall.clearAll();
         });
-        // owner 中途退出世界：会话完整回收（合并回真身后随原版存盘），不留悬空引用。
-        // ⚠ DISCONNECT 回调跑在 Netty IO 线程上：拆会话要动实体列表 / tab / 存盘，
+        // owner 中途退出世界：会话挂起（状态落盘、下次进世界原样恢复），不留悬空引用。
+        // ⚠ DISCONNECT 回调跑在 Netty IO 线程上：挂起要动实体列表 / tab / 存盘，
         //   跨线程改服务端状态会与关服的清扫并发抢同一个 .dat（1.1.3 实测刷 FileAlreadyExists）→ 切回主线程。
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             java.util.UUID owner = handler.player.getUUID();
             server.execute(() -> MultibodySessions.onOwnerDisconnect(owner, server));
+        });
+        // owner 进世界：若有挂起的会话就重建假人续上（同样切主线程，等 placeNewPlayer 收尾）
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            ServerPlayer player = handler.player;
+            if (FakePlayerManager.isFake(player.getUUID())) {
+                return;
+            }
+            server.execute(() -> MultibodyPersist.restore(player, server));
         });
         ServerPlayerEvents.AFTER_RESPAWN.register(MultibodySessions::handleRespawn);
         // 受伤救场（玩法 1）：闲置分身受伤 → 控制权跳过去（致死/被格挡/零伤不触发）

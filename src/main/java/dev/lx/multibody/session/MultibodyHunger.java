@@ -33,4 +33,9 @@ public final class MultibodyHunger {
     public static void clear(UUID body) {
         CAPS.remove(body);
     }
+
+    /** 换世界（新 server 实例）清空运行时注册表 */
+    public static void clearAll() {
+        CAPS.clear();
+    }
 }
