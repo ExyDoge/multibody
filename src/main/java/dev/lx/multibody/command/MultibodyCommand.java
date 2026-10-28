@@ -119,7 +119,31 @@ public final class MultibodyCommand {
             boolean revive = old != null
                 ? old.revive()
                 : MultibodySettings.loadReviveOrDefault(server, player.getUUID(), true);
-            // ① 回收：合并回真身（mergeBack 用旧会话的「启用前基值」封顶，这里不能重建会话）
+            // ① 先把所有身体的主栏物品收到手里（跳过占位符）——
+            //    否则 mergeBack 会把它们塞进一个临时合并的大背包，装不下的当场掉地再被捡回，
+            //    多一道溢出/回捡的中间态（用户实测：count 后物品有零星丢失/错位）。
+            List<net.minecraft.world.item.ItemStack> carry = new java.util.ArrayList<>();
+            if (old != null) {
+                List<ServerPlayer> oldBodies = new java.util.ArrayList<>();
+                oldBodies.add(player);
+                for (FakePlayerManager.FakeEntry e : old.fakes()) {
+                    oldBodies.add(e.player());
+                }
+                for (ServerPlayer body : oldBodies) {
+                    var inv = body.getInventory();
+                    for (int i = 0; i < 36; i++) {
+                        net.minecraft.world.item.ItemStack s = inv.getItem(i);
+                        if (s.isEmpty()) {
+                            continue;
+                        }
+                        inv.setItem(i, net.minecraft.world.item.ItemStack.EMPTY);
+                        if (!MultibodyCapacity.isPlaceholder(s)) {
+                            carry.add(s);
+                        }
+                    }
+                }
+            }
+            // ② 回收：合并回真身（mergeBack 用旧会话的「启用前基值」封顶，这里不能重建会话）
             if (old != null) {
                 MultibodySessions.remove(player.getUUID(), server);
             } else {
@@ -130,12 +154,12 @@ public final class MultibodyCommand {
                     "已回收为 1 具身体（份额合并回原版值）"), false);
                 return 1;
             }
-            // ② 重新生成 n-1 具并按新份数摊分（split 会按「当前真身值」重新算 pre 并均分）
+            // ③ 重新生成 n-1 具并按新份数摊分（split 会按「当前真身值」重新算 pre 并均分）
             List<FakePlayerManager.FakeEntry> fakes = FakePlayerManager.spawnBodies(player, server, n - 1);
             MultibodySession session = new MultibodySession(player, fakes, mode);
             session.setRevive(revive);
             MultibodySessions.create(session);
-            session.split();
+            session.splitWith(carry);
             MultibodySettings.putRevive(server, player.getUUID(), revive);
             ctx.getSource().sendSuccess(() -> Component.literal(
                 "已重新摊分为 " + n + " 具身体（1/" + n + " 份）；周期 " + mode.describe()), false);

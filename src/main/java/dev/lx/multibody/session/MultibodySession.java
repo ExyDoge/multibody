@@ -158,6 +158,16 @@ public final class MultibodySession {
 
     /** 启用/重新分份：把真身当前属性 cap 摊到所有身体（满血重组）；饥饿上限按身体数 floor；经验不参与（各身体独立计算，用户定版） */
     public void split() {
+        splitWith(java.util.List.of());
+    }
+
+    /**
+     * 带「手里已收下的物品」重新摊分（`/multibody count` 用）。
+     * 为什么需要：count 如果先 mergeBack 再 split，物品会先被塞进一个临时合并的大背包、
+     * 装不下的当场掉地上，随后又被自动拾取——多一道溢出/回捡的中间态，容易掉东西。
+     * 改成调用方先把各身体的物品收到 carry 里（跳过占位符），再一次性按新份数发放。
+     */
+    public void splitWith(java.util.List<ItemStack> carry) {
         preMaxHealth = attrBase(self, Attributes.MAX_HEALTH);
         preSpeed = attrBase(self, Attributes.MOVEMENT_SPEED);
         preBlockReach = attrBase(self, Attributes.BLOCK_INTERACTION_RANGE);
@@ -191,7 +201,7 @@ public final class MultibodySession {
         for (ServerPlayer body : allBodies) {
             MultibodyCapacity.set(body.getUUID(), bodyCapacity);
         }
-        redistributeItems(allBodies, n);
+        redistributeItems(allBodies, n, carry);
     }
 
     /** 关会话合并回收：全部活身体的 cap 求和回真身；以启用前值封顶（保底 floor 会虚增求和），死亡份额损失保留 */
@@ -251,18 +261,25 @@ public final class MultibodySession {
      * 摊分物品：收齐所有身体主栏物品 → 第 k 个发到身体 k mod n 的第 k/n 格
      * （DESIGN.md §3 压缩发放）；越界/撞位回退到该身体首个空允许格，仍放不下经 sweep 掉落。
      */
-    private static void redistributeItems(List<ServerPlayer> bodies, int n) {
+    private static void redistributeItems(List<ServerPlayer> bodies, int n, java.util.List<ItemStack> carry) {
         List<ItemStack> items = new ArrayList<>();
         for (ServerPlayer body : bodies) {
             Inventory inv = body.getInventory();
             for (int i = 0; i < 36; i++) {
                 ItemStack s = inv.getItem(i);
-                if (!s.isEmpty()) {
-                    items.add(s);
-                    inv.setItem(i, ItemStack.EMPTY);
+                if (s.isEmpty()) {
+                    continue;
                 }
+                if (MultibodyCapacity.isPlaceholder(s)) {
+                    // 占位符不是物品：清掉，最后由 enforce 按新容量重新铺
+                    inv.setItem(i, ItemStack.EMPTY);
+                    continue;
+                }
+                items.add(s);
+                inv.setItem(i, ItemStack.EMPTY);
             }
         }
+        items.addAll(carry);
         int k = 0;
         for (ItemStack s : items) {
             ServerPlayer body = bodies.get(k % n);

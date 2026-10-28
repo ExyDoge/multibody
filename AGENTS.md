@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.2.0+26.3`** —— 玩法闭环 + 挂起恢复 + `/multibody count`）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.2.1+26.3`** —— 玩法闭环 + 挂起恢复 + `/multibody count`）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -169,6 +169,12 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-28（1.2.1，count 物品不再走「合并再溢出」）**：1.2.0 实测 count 后物品会零星丢失/错位。
+  根因：count 复用 mergeBack，物品先被塞进一个**临时合并的大背包**，装不下的当场掉地上、
+  随后又被自动拾取——多一道溢出/回捡的中间态，期间的容量强制会吃掉一部分。
+  修 = count 先把各身体主栏物品收进 `carry`（跳过占位符）并腾空，再 mergeBack（此时无物可搬）、
+  再 `splitWith(carry)` 一次性按新份数发放；`redistributeItems` 顺带把占位符也清掉（原来会被当物品收集）。
+  **通用约束**：凡「先合并再重分」的路径，物品都应先收进 carry，不要让它们经过真实背包。
 - **2026-10-28（1.2.0，新增 `/multibody count <n>`）**：待办 2。原来是「回收→重新摊分」，
   现在一条命令做完，周期与死亡路线保持原样（不必走 disable 再 enable 那一套）。
   - 关键顺序：**必须先让旧会话做 mergeBack**（它握着启用前基值做封顶），再拆假人、再建新会话摊分——
