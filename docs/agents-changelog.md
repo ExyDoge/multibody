@@ -3,7 +3,17 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
-## 2026-10-28 · 1.1.5 落地 §9 挂起/恢复（待办 1 闭环）
+## 2026-10-28 · 1.1.6 移速跨存档（原版 load 会强写 movement_speed）
+
+- **为什么**：1.1.5 实测「重进世界后移速回到原版默认」，用户先确认是**原版行为**、不是新 bug：
+  `Player.readAdditionalSaveData` 每次加载玩家数据都无条件
+  `getAttribute(MOVEMENT_SPEED).setBaseValue(abilities.getWalkingSpeed())`（Player.java:633），
+  所以**移速 base 根本不会被 playerdata 还原**，任何改过移速的 mod / 命令都躲不掉。
+  这条必须进 AGENTS：以后谁再改移速 cap，不知道这条就会以为自己的存档逻辑写错了。
+- **上下文影响**：①四项属性基值的权威副本从「各身体 .dat」改为 `multibody-sessions.json`
+  （.dat 只作兜底），restore 在 `setGameMode` 之后统一重写，顺序不能提前；
+  ②1.1.5 写的旧快照没有这四个字段 → 读不到就跳过重写（向后兼容），表现为那一次恢复仍在原版速度。
+
 
 - **为什么**：§9 一直是「下线/关服 = 自动 disable」的保守语义，玩家每次开游戏都得重开多身；
   现在改成真挂起。这条改动**改变了关闭路径的语义**（不再 mergeBack），后续任何会话看到

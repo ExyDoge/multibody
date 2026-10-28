@@ -283,7 +283,11 @@ MultibodySession（每玩家一份）
     恢复时 `loadPlayerData` + `TagValueInput` + `Entity.load` 原样读回，再 `placeNewPlayer` 入场。
   - **multibody 元信息 → 世界根 `multibody-sessions.json`**：槽位 / 名字 / 每具身体的饥饿上限与
     背包格数（这两份只在运行时注册表里，.dat 不含）/ 周期 / 轮转游标 / 剩余计时 /
-    **启用前属性基值**（mergeBack 的封顶依据，丢了会一合并就永久缩水）。
+    **启用前属性基值**（mergeBack 的封顶依据，丢了会一合并就永久缩水）/
+    **四项属性基值的权威副本**（每具身体 + 真身各一份）。
+    后者必须自己存：原版 `Player.readAdditionalSaveData` 每次加载玩家数据都会用
+    `abilities.walkingSpeed` **强写** `movement_speed` 的 base（Player.java:633），
+    所以 `.dat` 里的移速存了也白存（1.1.6 实测修复）。恢复时在 `setGameMode` 之后再统一重写。
 - 真身（active 槽）随原版 playerdata 自然保存，不重复存——它那份 cap 本来就在自己的 .dat 里。
 - 兜底：挂起抛异常 → 退回旧的「完整合并回收」并作废快照；恢复时某个 .dat 丢了 → 跳过该身体，
   全丢则关掉快照并提示 `/multibody reset`。

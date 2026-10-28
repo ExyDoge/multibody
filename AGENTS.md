@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.1.5+26.3`** —— 玩法闭环 + 维护波修复 + 关服/下线**挂起恢复**）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.1.6+26.3`** —— 玩法闭环 + 维护波修复 + 关服/下线挂起恢复 + 移速跨存档）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -137,6 +137,11 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 - `PlayerAdvancements`：假人进度屏蔽 = mixin `award` HEAD cancel（字段 `player` 可 @Shadow）。
 - 世界级持久化走 `server.getWorldPath(LevelResource.ROOT)` + 手写 JSON
   （26.3 SavedData 换了 ValueInput/ValueOutput 序列化，未采用）。
+- ⚠ **玩家的移速 base 永远不会被 playerdata 还原**：`Player.readAdditionalSaveData` 每次加载都
+  无条件 `getAttribute(MOVEMENT_SPEED).setBaseValue(this.abilities.getWalkingSpeed())`（Player.java:633，
+  紧跟在 `abilities` 反序列化之后）。⇒ 任何改过移速的 mod / `/attribute` 操作，重进世界一律回到 0.1。
+  生命 / 方块交互 / 实体交互三项正常随 `attributes` 落盘还原。**改移速 cap 就自己存一份、load 后重写**
+  （本 mod 走 `MultibodyPersist` 的 JSON；且要在 `setGameMode` 之后写，它内部会走 `onUpdateAbilities` 再写一次）。
 - `ClientboundKeepAlivePacket.getId()` / `ServerboundKeepAlivePacket(long)`。
 
 ### 运行期排查事实（2026-10-24 实测轮补充）
@@ -164,6 +169,13 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-28（1.1.6，移速跨存档修复）**：1.1.5 实测「重进世界后移速回到原版默认」。
+  不是挂起逻辑的问题——**原版每次加载玩家数据都会强写移速 base**
+  （`Player.readAdditionalSaveData` 里的 `setBaseValue(abilities.getWalkingSpeed())`，Player.java:633），
+  所以 `.dat` 里的移速存了也白存，真身和分身一样丢。
+  修 = 四项属性基值的**权威副本改放 `multibody-sessions.json`**（每具身体一份 + 真身一份），
+  restore 时在 `setGameMode`（它也会走 onUpdateAbilities 再写一次）**之后**统一重写；
+  `.dat` 仍保留（生命/交互距离用它兜底）。旧快照没有这四个字段 → 跳过重写，向后兼容。
 - **2026-10-28（1.1.5，§9 持久化完全体：下线/关服挂起 + 进世界恢复）**：1.1.4 验收通过后做待办 1。
   语义变了 —— **下线/关服不再 mergeBack**，而是把会话「挂起」：
   - 每个假人的完整状态直接走**原版 playerdata**（UUID 确定性，天生对得上）。平时假人不落盘，
@@ -477,7 +489,8 @@ M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.4 维护修复与验收�
 1.1.4 只消日志噪音与写盘竞争，行为零变化）。
 以下按优先级：
 
-1. ~~**§9 持久化完全体**（下线挂起 / 关服恢复）~~ → **1.1.5 已落地，待实测**。
+1. ~~**§9 持久化完全体**（下线挂起 / 关服恢复）~~ → **1.1.5 落地、1.1.6 补齐移速**，
+   进出世界已验收（分身位置/血/背包/饥饿/移速均保持）。
    剩余小尾巴：待复活槽目前是「挂起时物质化」，真·冻结 reviving 快照留待后续
 2. **§8 命令**：`/multibody count <n>`——回收后重摊分（现只能 disable 再 enable）
 3. **§8 命令**：`/multibody damagepull on|off`——救场现写死常开、抑制写死 4 秒

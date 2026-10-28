@@ -230,7 +230,9 @@ public final class FakePlayerManager {
      */
     public static FakeEntry restoreFromPlayerData(ServerPlayer owner, MinecraftServer server,
                                                   int slot, UUID uuid, String name,
-                                                  int hungerCap, double capacity) {
+                                                  int hungerCap, double capacity,
+                                                  double maxHealth, double speed,
+                                                  double blockReach, double entityReach) {
         ServerLevel level = owner.level();
         java.util.Optional<CompoundTag> tag = server.getPlayerList().loadPlayerData(new NameAndId(uuid, name));
         if (tag.isPresent()) {
@@ -265,7 +267,10 @@ public final class FakePlayerManager {
         fake.connection.resetPosition();
         dev.lx.multibody.session.MultibodyHunger.set(uuid, hungerCap);
         dev.lx.multibody.session.MultibodyCapacity.set(uuid, capacity);
-        fake.setHealth(Math.min(fake.getHealth(), fake.getMaxHealth()));
+        // ⚠ 必须在 setGameMode / load 之后再写属性基值：原版 Player.readAdditionalSaveData
+        // 用 abilities.walkingSpeed 强写 movement_speed（Player.java:633），setGameMode 也会走
+        // onUpdateAbilities 再写一次——所以 .dat 里的速度靠不住，一律以本 mod 的快照为准。
+        dev.lx.multibody.session.MultibodyPersist.applyCaps(fake, maxHealth, speed, blockReach, entityReach);
         dev.lx.multibody.session.MultibodyCapacity.enforce(fake);
         FakeEntry entry = new FakeEntry(fake, connection, slot);
         ALL.add(entry);

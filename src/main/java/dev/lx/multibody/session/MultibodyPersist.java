@@ -6,8 +6,11 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import dev.lx.multibody.Multibody;
 import dev.lx.multibody.fake.FakePlayerManager;
+import net.minecraft.core.Holder;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.storage.LevelResource;
 
 import java.nio.charset.StandardCharsets;
@@ -76,6 +79,10 @@ public final class MultibodyPersist {
         o.addProperty("preEntityReach", session.preEntityReach());
         o.addProperty("selfHunger", MultibodyHunger.capOf(owner));
         o.addProperty("selfCapacity", MultibodyCapacity.capOf(owner));
+        // 四项属性基值必须自己存：原版 Player.readAdditionalSaveData 在 load 时会把
+        // movement_speed 的 base **强制改回 abilities.walkingSpeed**（Player.java:633），
+        // 于是 .dat 里存的速度回到存档也没用——这是 1.1.5 实测「速度被打回原版默认」的根因。
+        putCaps(o, "self", session.self());
         JsonArray arr = new JsonArray();
         for (FakePlayerManager.FakeEntry e : bodies) {
             JsonObject b = new JsonObject();
@@ -84,6 +91,7 @@ public final class MultibodyPersist {
             b.addProperty("name", e.player().getGameProfile().name());
             b.addProperty("hunger", MultibodyHunger.capOf(e.player()));
             b.addProperty("capacity", MultibodyCapacity.capOf(e.player()));
+            putCaps(b, "", e.player());
             arr.add(b);
         }
         o.add("bodies", arr);
@@ -125,7 +133,9 @@ public final class MultibodyPersist {
                         UUID.fromString(b.get("uuid").getAsString()),
                         b.get("name").getAsString(),
                         b.get("hunger").getAsInt(),
-                        b.get("capacity").getAsDouble()));
+                        b.get("capacity").getAsDouble(),
+                        getD(b, "maxHealth", -1), getD(b, "speed", -1),
+                        getD(b, "blockReach", -1), getD(b, "entityReach", -1)));
                 } catch (Throwable t) {
                     Multibody.LOGGER.error("[multibody] restore: rebuild fake failed", t);
                 }
@@ -148,6 +158,9 @@ public final class MultibodyPersist {
             o.get("cursor").getAsInt(), o.get("ticks").getAsInt());
         MultibodySessions.create(session);
         forget(server, ownerId);
+        // 真身自己那份属性基值：原版 load 已把速度打回 0.1，这里按快照补回（其余三项无害重写）
+        applyCaps(owner, getD(o, "selfMaxHealth", -1), getD(o, "selfSpeed", -1),
+            getD(o, "selfBlockReach", -1), getD(o, "selfEntityReach", -1));
         MultibodyCapacity.enforce(owner);
         for (FakePlayerManager.FakeEntry e : fakes) {
             MultibodyCapacity.enforce(e.player());
@@ -156,6 +169,44 @@ public final class MultibodyPersist {
             "✦ 多身会话已恢复：" + (fakes.size() + 1) + " 具身体，周期 " + mode.describe()));
         Multibody.LOGGER.info("[multibody] session restored: owner={} bodies={}", ownerId, fakes.size() + 1);
         return true;
+    }
+
+    /** 把四项属性基值写进 JSON（prefix 为空 = 假人条目；"self" = 真身） */
+    private static void putCaps(JsonObject o, String prefix, ServerPlayer body) {
+        String p = prefix.isEmpty() ? "" : prefix;
+        o.addProperty(p + (p.isEmpty() ? "maxHealth" : "MaxHealth"), attr(body, Attributes.MAX_HEALTH));
+        o.addProperty(p + (p.isEmpty() ? "speed" : "Speed"), attr(body, Attributes.MOVEMENT_SPEED));
+        o.addProperty(p + (p.isEmpty() ? "blockReach" : "BlockReach"), attr(body, Attributes.BLOCK_INTERACTION_RANGE));
+        o.addProperty(p + (p.isEmpty() ? "entityReach" : "EntityReach"), attr(body, Attributes.ENTITY_INTERACTION_RANGE));
+    }
+
+    private static double attr(ServerPlayer body, Holder<Attribute> attribute) {
+        var instance = body.getAttribute(attribute);
+        return instance == null ? 0 : instance.getBaseValue();
+    }
+
+    /** 读 double，缺字段（1.1.5 写的旧快照）返回 fallback */
+    private static double getD(JsonObject o, String key, double fallback) {
+        JsonElement el = o.get(key);
+        return el == null || el.isJsonNull() ? fallback : el.getAsDouble();
+    }
+
+    /** 按快照重写四项属性基值；<0 表示快照里没有（旧格式），跳过 */
+    public static void applyCaps(ServerPlayer body, double maxHealth, double speed,
+                          double blockReach, double entityReach) {
+        if (maxHealth >= 0) {
+            MultibodySession.setAttrBase(body, Attributes.MAX_HEALTH, maxHealth);
+        }
+        if (speed >= 0) {
+            MultibodySession.setAttrBase(body, Attributes.MOVEMENT_SPEED, speed);
+        }
+        if (blockReach >= 0) {
+            MultibodySession.setAttrBase(body, Attributes.BLOCK_INTERACTION_RANGE, blockReach);
+        }
+        if (entityReach >= 0) {
+            MultibodySession.setAttrBase(body, Attributes.ENTITY_INTERACTION_RANGE, entityReach);
+        }
+        body.setHealth(Math.min(body.getHealth(), body.getMaxHealth()));
     }
 
     /** 换世界（新 server 实例）清缓存 */
