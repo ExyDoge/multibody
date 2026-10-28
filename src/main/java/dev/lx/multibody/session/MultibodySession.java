@@ -251,7 +251,11 @@ public final class MultibodySession {
         for (FakePlayerManager.FakeEntry e : fakes) {
             ServerPlayer fake = e.player();
             Inventory inv = fake.getInventory();
-            for (int i = 0; i < 36; i++) {
+            // ★ 收 0..40（主栏 + 盔甲 36–39 + 副手 40）：换魂会把 41 格整体对调，
+            //   于是「你在某具分身身上穿过的护甲 / 副手」确实躺在它的盔甲槽里；
+            //   而 PlayerList.remove 不丢包，只合 0..35 就等于当场蒸发（用户 1.3.0 实测）。
+            int slots = inv.getContainerSize();
+            for (int i = 0; i < slots; i++) {
                 ItemStack s = inv.getItem(i);
                 if (s.isEmpty()) {
                     continue;
@@ -260,6 +264,7 @@ public final class MultibodySession {
                 if (MultibodyCapacity.isPlaceholder(s)) {
                     continue; // 占位符不是物品，别塞进真身背包（否则又占格又得再清）
                 }
+                // 落到主栏（放不下才掉脚下）；护甲槽已归真身自己，不能顶替
                 self.getInventory().placeItemBackInInventory(s, Prediction.SERVER_ONLY);
             }
             MultibodyCapacity.clear(fake.getUUID());

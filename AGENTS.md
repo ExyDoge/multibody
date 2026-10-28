@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.3.0+26.3`** —— 玩法闭环 + 挂起恢复 + `count` / `damagepull`）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.3.1+26.3`** —— 玩法闭环 + 挂起恢复 + `count` / `damagepull`）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -169,6 +169,12 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-28（1.3.1，换身后的护甲/副手蒸发 + `enable` 并入 `count`）**：
+  - 🔴 **物品蒸发**：`swapPlayerState` 对调的是 **41 格**（主栏 + 盔甲 36–39 + 副手 40），所以「在某个分身
+    身上穿过的护甲」确实留在它的盔甲槽；而 `mergeBack` 只收 0..35、`PlayerList.remove` 又不丢包 →
+    switch 到别处再 disable，那几格当场蒸发。修 = mergeBack 收满 `inv.getContainerSize()`，
+    多出来的进主栏（放不下才掉脚下）。**主栏是分份资源，盔甲/副手是随身资源**——回收时都得收。
+  - `enable` 退化为 `count` 的别名：没会话 = 开起来，有会话 = 改份数（不再报错）。
 - **2026-10-28（1.3.0，新增 `/multibody damagepull on|off`）**：待办 3。救场原来是写死常开，
   现在可关（关掉后只剩计时器轮转）；开关按 interval / revive 的老规矩——随时可写、无会话存 settings、
   enable 读回，并在 `status` 里显示。

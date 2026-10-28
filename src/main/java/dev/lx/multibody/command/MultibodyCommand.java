@@ -59,39 +59,12 @@ public final class MultibodyCommand {
                 .executes(MultibodyCommand::status)));
     }
 
+    /**
+     * `enable` 保留为**同义入口**：语义已完全并入 {@link #count}——
+     * 有会话时就是「改份数」，没会话时就是「开起来」，一条命令覆盖两种意图（用户 1.3.0 提的）。
+     */
     private static int enable(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
-        ServerPlayer player = ctx.getSource().getPlayerOrException();
-        int count = IntegerArgumentType.getInteger(ctx, "count");
-        try {
-            if (!ensureSurvival(player, ctx)) {
-                return 0;
-            }
-            if (MultibodySessions.has(player.getUUID())) {
-                ctx.getSource().sendFailure(Component.literal("已有启用中的多身会话，请先 /multibody disable"));
-                return 0;
-            }
-            if (count <= 1) {
-                ctx.getSource().sendSuccess(() -> Component.literal("1 具身体 = 无分身，未启用"), false);
-                return 1;
-            }
-            // 手动 enable = 全新会话：作废可能残留的挂起快照，免得上线时被旧会话顶掉
-            dev.lx.multibody.session.MultibodyPersist.forget(ctx.getSource().getServer(), player.getUUID());
-            List<FakePlayerManager.FakeEntry> fakes = FakePlayerManager.spawnBodies(player, ctx.getSource().getServer(), count - 1);
-            SwitchMode mode = MultibodySettings.loadOrDefault(ctx.getSource().getServer(), player.getUUID(), SwitchMode.fixed(DEFAULT_INTERVAL_SEC));
-            MultibodySession session = new MultibodySession(player, fakes, mode);
-            session.setRevive(MultibodySettings.loadReviveOrDefault(ctx.getSource().getServer(), player.getUUID(), true));
-            session.setDamagePull(MultibodySettings.loadDamagePullOrDefault(ctx.getSource().getServer(), player.getUUID(), true));
-            MultibodySessions.create(session);
-            session.split();
-            ctx.getSource().sendSuccess(() -> Component.literal(
-                "已生成 " + (count - 1) + " 具分身，属性已均分为 1/" + count
-                    + "；周期 " + mode.describe() + "（/multibody interval 改周期，按世界记忆）"), false);
-            return 1;
-        } catch (Throwable t) {
-            Multibody.LOGGER.error("[multibody] /multibody enable {} failed", count, t);
-            ctx.getSource().sendFailure(Component.literal("enable 失败：" + t.getClass().getName() + ": " + t.getMessage()));
-            return 0;
-        }
+        return count(ctx);
     }
 
     /** 均分语义在创造 / 旁观下没有意义：enable 与 count 共用这道门 */
@@ -177,8 +150,10 @@ public final class MultibodyCommand {
             carry.clear(); // 已全部发下去，别让 catch 兜底重复发一次
             MultibodySettings.putRevive(server, player.getUUID(), revive);
             MultibodySettings.putDamagePull(server, player.getUUID(), damagePull);
+            final boolean fresh = old == null;
             ctx.getSource().sendSuccess(() -> Component.literal(
-                "已重新摊分为 " + n + " 具身体（1/" + n + " 份）；周期 " + mode.describe()), false);
+                (fresh ? "已启用 " : "已重新摊分为 ") + n + " 具身体（1/" + n + " 份）；周期 "
+                    + mode.describe() + "；救场 " + (damagePull ? "开" : "关")), false);
             return 1;
         } catch (Throwable t) {
             // 兜底：还没发下去的物品还给玩家，宁可塞回身上也不能丢
