@@ -32,6 +32,9 @@ public final class MultibodyCommand {
             .then(Commands.literal("enable")
                 .then(Commands.argument("count", IntegerArgumentType.integer(1, MAX_BODIES))
                     .executes(MultibodyCommand::enable)))
+            .then(Commands.literal("count")
+                .then(Commands.argument("count", IntegerArgumentType.integer(1, MAX_BODIES))
+                    .executes(MultibodyCommand::count)))
             .then(Commands.literal("disable")
                 .executes(MultibodyCommand::disable))
             .then(Commands.literal("interval")
@@ -57,9 +60,7 @@ public final class MultibodyCommand {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         int count = IntegerArgumentType.getInteger(ctx, "count");
         try {
-            GameType gameType = player.gameMode.getGameModeForPlayer();
-            if (gameType != GameType.SURVIVAL && gameType != GameType.ADVENTURE) {
-                ctx.getSource().sendFailure(Component.literal("仅生存 / 冒险模式可启用多身（均分语义在创造下无意义）"));
+            if (!ensureSurvival(player, ctx)) {
                 return 0;
             }
             if (MultibodySessions.has(player.getUUID())) {
@@ -84,6 +85,64 @@ public final class MultibodyCommand {
         } catch (Throwable t) {
             Multibody.LOGGER.error("[multibody] /multibody enable {} failed", count, t);
             ctx.getSource().sendFailure(Component.literal("enable 失败：" + t.getClass().getName() + ": " + t.getMessage()));
+            return 0;
+        }
+    }
+
+    /** 均分语义在创造 / 旁观下没有意义：enable 与 count 共用这道门 */
+    private static boolean ensureSurvival(ServerPlayer player, CommandContext<CommandSourceStack> ctx) {
+        GameType gameType = player.gameMode.getGameModeForPlayer();
+        if (gameType != GameType.SURVIVAL && gameType != GameType.ADVENTURE) {
+            ctx.getSource().sendFailure(Component.literal("仅生存 / 冒险模式可启用多身（均分语义在创造下无意义）"));
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * /multibody count <n>：**回收 → 重新摊分**（DESIGN §3）。
+     * 与 disable + enable 的区别：周期与死亡路线保持原样，且不走「落盘成原版默认值」那一步。
+     * n = 1 等价于关闭；当前没有会话时等价于 enable（照样能一把开到 n 身）。
+     */
+    private static int count(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        MinecraftServer server = ctx.getSource().getServer();
+        int n = IntegerArgumentType.getInteger(ctx, "count");
+        try {
+            if (!ensureSurvival(player, ctx)) {
+                return 0;
+            }
+            MultibodySession old = MultibodySessions.get(player.getUUID());
+            SwitchMode mode = old != null
+                ? old.mode()
+                : MultibodySettings.loadOrDefault(server, player.getUUID(), SwitchMode.fixed(DEFAULT_INTERVAL_SEC));
+            boolean revive = old != null
+                ? old.revive()
+                : MultibodySettings.loadReviveOrDefault(server, player.getUUID(), true);
+            // ① 回收：合并回真身（mergeBack 用旧会话的「启用前基值」封顶，这里不能重建会话）
+            if (old != null) {
+                MultibodySessions.remove(player.getUUID(), server);
+            } else {
+                dev.lx.multibody.session.MultibodyPersist.forget(server, player.getUUID());
+            }
+            if (n <= 1) {
+                ctx.getSource().sendSuccess(() -> Component.literal(
+                    "已回收为 1 具身体（份额合并回原版值）"), false);
+                return 1;
+            }
+            // ② 重新生成 n-1 具并按新份数摊分（split 会按「当前真身值」重新算 pre 并均分）
+            List<FakePlayerManager.FakeEntry> fakes = FakePlayerManager.spawnBodies(player, server, n - 1);
+            MultibodySession session = new MultibodySession(player, fakes, mode);
+            session.setRevive(revive);
+            MultibodySessions.create(session);
+            session.split();
+            MultibodySettings.putRevive(server, player.getUUID(), revive);
+            ctx.getSource().sendSuccess(() -> Component.literal(
+                "已重新摊分为 " + n + " 具身体（1/" + n + " 份）；周期 " + mode.describe()), false);
+            return 1;
+        } catch (Throwable t) {
+            Multibody.LOGGER.error("[multibody] /multibody count {} failed", n, t);
+            ctx.getSource().sendFailure(Component.literal("count 失败：" + t.getClass().getName() + ": " + t.getMessage()));
             return 0;
         }
     }

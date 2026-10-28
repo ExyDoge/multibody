@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.1.6+26.3`** —— 玩法闭环 + 维护波修复 + 关服/下线挂起恢复 + 移速跨存档）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.2.0+26.3`** —— 玩法闭环 + 挂起恢复 + `/multibody count`）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -169,6 +169,11 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-28（1.2.0，新增 `/multibody count <n>`）**：待办 2。原来是「回收→重新摊分」，
+  现在一条命令做完，周期与死亡路线保持原样（不必走 disable 再 enable 那一套）。
+  - 关键顺序：**必须先让旧会话做 mergeBack**（它握着启用前基值做封顶），再拆假人、再建新会话摊分——
+    先重建会话的话「启用前基值」会取成当前分份值，一合并就永久缩水。
+  - n = 1 = 关闭；当前无会话时等价于 enable；生存/冒险门槛抽成 `ensureSurvival`，与 enable 共用。
 - **2026-10-28（1.1.6，移速跨存档修复）**：1.1.5 实测「重进世界后移速回到原版默认」。
   不是挂起逻辑的问题——**原版每次加载玩家数据都会强写移速 base**
   （`Player.readAdditionalSaveData` 里的 `setBaseValue(abilities.getWalkingSpeed())`，Player.java:633），
@@ -492,8 +497,8 @@ M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.4 维护修复与验收�
 1. ~~**§9 持久化完全体**（下线挂起 / 关服恢复）~~ → **1.1.5 落地、1.1.6 补齐移速**，
    进出世界已验收（分身位置/血/背包/饥饿/移速均保持）。
    剩余小尾巴：待复活槽目前是「挂起时物质化」，真·冻结 reviving 快照留待后续
-2. **§8 命令**：`/multibody count <n>`——回收后重摊分（现只能 disable 再 enable）
-3. **§8 命令**：`/multibody damagepull on|off`——救场现写死常开、抑制写死 4 秒
+2. ~~**§8 命令**：`/multibody count <n>`~~ → **1.2.0 已实现，待实测**
+3. **§8 命令**：`/multibody damagepull on|off`——救场现写死常开、抑制写死 4 秒（下一件）
 4. **§8 配置**：`config/multibody.json`（12 个配置项集中管理，现散在命令与世界根 JSON）
 5. **§5 玩法**：random_order 随机切换顺序（现只有固定轮转）
 6. **§3 玩法**：split_attributes 可选属性池（攻击力/攻速/跳跃/挖掘速度/step_height/
