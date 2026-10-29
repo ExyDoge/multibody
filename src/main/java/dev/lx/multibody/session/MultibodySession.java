@@ -462,12 +462,27 @@ public final class MultibodySession {
     }
 
     /** 立即切到下一具：活身体 → 灵魂互换；待复活槽 → 存档点复活并直接占据（轮到它） */
+    /** 下一具活槽：默认顺序游标（fakes+待复活统一编号）；config random_order = 均匀随机挑一具 */
     public void switchToNext() {
         int total = fakes.size() + revivings.size();
         if (total == 0 || !self.isAlive()) {
             return;
         }
-        cursor = (cursor + 1) % total;
+        if (dev.lx.multibody.MultibodyConfig.get().randomOrder()) {
+            // 随机模式：均匀挑一具（待复活槽也算），排除自己刚换过的那具——再换一次等于空切
+            List<Integer> candidates = new ArrayList<>(total);
+            for (int i = 0; i < total; i++) {
+                if (i != cursor) {
+                    candidates.add(i);
+                }
+            }
+            if (candidates.isEmpty()) {
+                return; // 只剩当前一具，无处可切
+            }
+            cursor = candidates.get(self.getRandom().nextInt(candidates.size()));
+        } else {
+            cursor = (cursor + 1) % total;
+        }
         if (cursor < fakes.size()) {
             switchTo(fakes.get(cursor));
         } else {

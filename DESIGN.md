@@ -163,7 +163,8 @@ MultibodySession（每玩家一份）
 6. **计时器重置**；RANDOM 模式重新采样下一次间隔。
 
 - 切换前 **3 秒预警**：action bar 倒计时（3·2·1），每 20 tick 推一次。
-- 顺序默认**轮转**（active = 下一具活着的槽）；`随机顺序` 留作配置项。
+- 顺序默认**轮转**（active = 下一具活着的槽）；config `random_order=true` 改为**均匀随机挑一具**
+  （待复活槽同样参与，排除刚换过的那具；1.5.0 落地）。
 - 手动切换：`/multibody switch`（立即触发同一流程，**并重置周期**——2026-10-24 用户定版，
   推翻本节早先"不重置防白嫖"条款）。
 - **切换前的状态归还**（2026-10-24 实测定版）：外部容器走 `ServerPlayer.closeContainer()`
@@ -268,12 +269,13 @@ MultibodySession（每玩家一份）
   （世界根目录 `multibody-settings.json`），重进世界自动恢复。
 - 配置文件 `config/multibody.json`（1.4.0 落地：懒加载 + SERVER_STARTING 重读——
   改完重进世界即生效；首次运行写模板；坏键/缺键回内置默认并 warn）。
-  **已实装 7 组**：`default_interval=15`、`warn_seconds=3`（预警窗，0=不预警）、
+  **已实装 8 组**：`default_interval=15`、`warn_seconds=3`（预警窗，0=不预警）、
   `damage_pull=true`、`damage_pull_suppress_sec=4`（救场每具抑制窗）、
   `revive_default=true`、`essence_despawn_sec=300`（残渣消失，0=永不）、
+  `random_order=false`（随机切换顺序）、
   `attribute_floors`（max_health=1.0 / speed=0.03 / block_reach=1.5 / entity_reach=1.0）。
-  **预留 5 键**（功能实装时接入，键名沿用）：`idle_hunger`、`show_in_tab=true`、
-  `random_order=false`、`warn_phantom=true`、`split_attributes=[]`。
+  **预留 4 键**（功能实装时接入，键名沿用）：`idle_hunger`、`show_in_tab=true`、
+  `warn_phantom=true`、`split_attributes=[]`。
   原则：凡「默认值」，出处只允许是 config（1.3.0 的教训——restore 漏读字段会静默覆盖玩家选择）。
 
 ## 9. 持久化（1.1.5 落地）

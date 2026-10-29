@@ -17,7 +17,7 @@ import java.nio.file.Path;
  * <p>载入时机：懒加载 + {@link #reload()}（SERVER_STARTING 重读）——单机改完配置
  * 重进世界即生效，不必重启游戏。首次运行会写出一份模板方便改。
  *
- * <p>DESIGN §8 的 12 个配置项里，本类现接 7 组；random_order / split_attributes /
+ * <p>DESIGN §8 的 12 个配置项里，本类现接 8 组；split_attributes /
  * idle_hunger / show_in_tab / warn_phantom 等各自的功能实装时再接（键名沿用 DESIGN）。
  */
 public final class MultibodyConfig {
@@ -30,6 +30,7 @@ public final class MultibodyConfig {
     private int damagePullSuppressSec = 4;
     private boolean reviveDefault = true;
     private int essenceDespawnSec = 300;
+    private boolean randomOrder = false;
     private double floorMaxHealth = 1.0;
     private double floorSpeed = 0.03;
     private double floorBlockReach = 1.5;
@@ -65,6 +66,7 @@ public final class MultibodyConfig {
                     damagePullSuppressSec = readInt(root, "damage_pull_suppress_sec", damagePullSuppressSec, 0, 60);
                     reviveDefault = readBool(root, "revive_default", reviveDefault);
                     essenceDespawnSec = readInt(root, "essence_despawn_sec", essenceDespawnSec, 0, 3600);
+                    randomOrder = readBool(root, "random_order", randomOrder);
                     JsonObject floors = root.getAsJsonObject("attribute_floors");
                     if (floors != null) {
                         floorMaxHealth = readDouble(floors, "max_health", floorMaxHealth, 0.5, 20.0);
@@ -92,6 +94,7 @@ public final class MultibodyConfig {
             root.addProperty("damage_pull_suppress_sec", 4);
             root.addProperty("revive_default", true);
             root.addProperty("essence_despawn_sec", 300);
+            root.addProperty("random_order", false);
             JsonObject floors = new JsonObject();
             floors.addProperty("max_health", 1.0);
             floors.addProperty("speed", 0.03);
@@ -150,6 +153,9 @@ public final class MultibodyConfig {
 
     /** 属性残渣消失时间（秒；0 = 永不消失） */
     public int essenceDespawnSec() { return essenceDespawnSec; }
+
+    /** 切换顺序：true = 每次随机挑下一具（排除当前，重复即空切）；false = 固定轮转 */
+    public boolean randomOrder() { return randomOrder; }
 
     /** 高 x 均分的保底表（DESIGN §3 attribute_floors，防软锁） */
     public double floorMaxHealth() { return floorMaxHealth; }

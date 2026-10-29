@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.4.1+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config.json）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.5.0+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -169,6 +169,12 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-30（1.5.0，random_order 随机切换顺序）**：1.4.1 验收通过（config 模板进世界即落盘 +
+  残渣消失/预警窗/保底表三项实测全过，用户确认）。实现待办 5：config `random_order`（默认 false）
+  为 true 时 `switchToNext` 改为**均匀随机挑一具**——待复活槽也算（轮到就复活，语义与顺序模式一致），
+  排除自己刚换过的那具（再换一次等于空切）；只剩一具时不切。手动 `switch` 同样走随机。
+  游标在随机模式下退化为「上次换过的槽」，挂起恢复照旧存取。`status` 新增「顺序：随机/轮转」。
+  键写进 config 模板 + SERVER_STARTING 重读（改完重进世界生效）。
 - **2026-10-29（1.4.1，config 模板落盘时机）**：1.4.0 首测「count 应报错」过了，但用户**没找到
   config/multibody.json**——模板是懒加载写的（第一个旋钮被读才落盘），只跑 count 报错不触发读盘。
   修 = `reload()`（SERVER_STARTING）清缓存后**立即 get()**：进世界当场读盘/写模板，
@@ -559,7 +565,7 @@ M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.4 维护修复与验收�
 4. ~~**§8 配置**：`config/multibody.json`~~ → **1.4.0 落地**：实装 7 组
    （default_interval / warn_seconds / damage_pull / damage_pull_suppress_sec / revive_default /
    essence_despawn_sec / attribute_floors），SERVER_STARTING 重读；其余 5 键随各自功能实装接入
-5. **§5 玩法**：random_order 随机切换顺序（现只有固定轮转）
+5. ~~**§5 玩法**：random_order 随机切换顺序~~ → **1.5.0 已实现**（config 键 + 随机选槽排除当前）
 6. **§3 玩法**：split_attributes 可选属性池（攻击力/攻速/跳跃/挖掘速度/step_height/
    安全坠落/sneak + gravity·scale 彩蛋）
 7. ~~**§3 机制**：attribute_floors 可配~~ → **1.4.0 已进 config**

@@ -329,10 +329,11 @@ public final class MultibodyCommand {
             return 1;
         }
         ctx.getSource().sendSuccess(() -> Component.literal(String.format(
-            "会话：%d 具分身 + %d 待复活 | 死亡路线：%s | 受伤救场：%s | 周期 %s | 距下次切换 %ds",
+            "会话：%d 具分身 + %d 待复活 | 死亡路线：%s | 受伤救场：%s | 顺序：%s | 周期 %s | 距下次切换 %ds",
             session.fakes().size(), session.revivings().size(),
             session.revive() ? "复活" : "阵亡",
             session.damagePull() ? "开" : "关",
+            dev.lx.multibody.MultibodyConfig.get().randomOrder() ? "随机" : "轮转",
             session.mode().describe(), session.secondsUntilSwitch())), false);
         List<FakePlayerManager.FakeEntry> fakes = session.fakes();
         for (int i = 0; i < fakes.size(); i++) {
