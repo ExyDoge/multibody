@@ -47,9 +47,10 @@ public final class MultibodyConfig {
         return INSTANCE;
     }
 
-    /** SERVER_STARTING：重进世界时重读文件 */
+    /** SERVER_STARTING：进世界立即读盘 / 写模板（懒到第一个旋钮被读才落盘，用户会以为没生效） */
     public static void reload() {
         INSTANCE = null;
+        get();
     }
 
     private void load() {

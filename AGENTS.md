@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.4.0+26.3`** —— 玩法闭环 + 挂起恢复 + count 并入 enable + config.json）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.4.1+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config.json）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -169,6 +169,11 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-29（1.4.1，config 模板落盘时机）**：1.4.0 首测「count 应报错」过了，但用户**没找到
+  config/multibody.json**——模板是懒加载写的（第一个旋钮被读才落盘），只跑 count 报错不触发读盘。
+  修 = `reload()`（SERVER_STARTING）清缓存后**立即 get()**：进世界当场读盘/写模板，
+  与文档宣称的「SERVER_STARTING 重读」对齐。config 文件位置 = **游戏实例目录下**
+  `config\multibody.json`（版本隔离 → `D:\.minecraftersions.3-Fabric 0.19.5\config\`）。
 - **2026-10-29（1.4.0，enable 收编 + config.json 落地）**：
   - 1.3.0/1.3.1 **验收通过**（damagepull 开关 / 护甲副手回收 / enable=count 别名，用户三条全过）。
   - **命令收敛**：`count` 删除，只留 `enable`（用户定版）——1.3.1 已把两者语义统一成
