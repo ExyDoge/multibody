@@ -14,11 +14,13 @@ import java.nio.file.Path;
  * 只承载「出厂默认值的旋钮」——per-player 的选择仍在世界根 multibody-settings.json，
  * 这里是它们没被玩家改过时的初值。解析失败 / 缺键 → 该项用内置默认值，绝不抛到玩法层。
  *
- * <p>载入时机：懒加载 + {@link #reload()}（SERVER_STARTING 重读）——单机改完配置
- * 重进世界即生效，不必重启游戏。首次运行会写出一份模板方便改。
+ * <p>载入时机：懒加载 + {@link #reload()}（SERVER_STARTING 重读并**当场落盘**）——
+ * 单机改完配置重进世界即生效，不必重启游戏。
  *
- * <p>DESIGN §8 的 12 个配置项里，本类现接 8 组；split_attributes /
- * idle_hunger / show_in_tab / warn_phantom 等各自的功能实装时再接（键名沿用 DESIGN）。
+ * <p>**缺键合并回写**：载入后把「内置默认 + 用户已设值」的合并结果写回文件——
+ * 新版本新增的键会自动出现在已有 config 里（1.5.1 教训：模板只在文件不存在时写，
+ * 老用户永远看不到新键，手动加还容易加错层级）。用户多写的未知顶层键原样保留；
+ * attribute_floors 只认 4 个已知键，错位进来的顶层键迁移出去（1.5.0 用户实测踩过）。
  */
 public final class MultibodyConfig {
     private static final Gson GSON = new Gson();
@@ -56,57 +58,80 @@ public final class MultibodyConfig {
 
     private void load() {
         Path file = FabricLoader.getInstance().getConfigDir().resolve("multibody.json");
+        JsonObject user = null;
         try {
             if (Files.exists(file)) {
-                JsonObject root = GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), JsonObject.class);
-                if (root != null) {
-                    defaultIntervalSec = readInt(root, "default_interval", defaultIntervalSec, 1, 600);
-                    warnSeconds = readInt(root, "warn_seconds", warnSeconds, 0, 60);
-                    damagePull = readBool(root, "damage_pull", damagePull);
-                    damagePullSuppressSec = readInt(root, "damage_pull_suppress_sec", damagePullSuppressSec, 0, 60);
-                    reviveDefault = readBool(root, "revive_default", reviveDefault);
-                    essenceDespawnSec = readInt(root, "essence_despawn_sec", essenceDespawnSec, 0, 3600);
-                    randomOrder = readBool(root, "random_order", randomOrder);
-                    JsonObject floors = root.getAsJsonObject("attribute_floors");
-                    if (floors != null) {
-                        floorMaxHealth = readDouble(floors, "max_health", floorMaxHealth, 0.5, 20.0);
-                        floorSpeed = readDouble(floors, "speed", floorSpeed, 0.005, 0.10);
-                        floorBlockReach = readDouble(floors, "block_reach", floorBlockReach, 0.5, 4.5);
-                        floorEntityReach = readDouble(floors, "entity_reach", floorEntityReach, 0.5, 3.0);
-                    }
-                }
-            } else {
-                writeTemplate(file);
+                user = GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), JsonObject.class);
             }
         } catch (Exception ex) {
             Multibody.LOGGER.warn("[multibody] config load failed, using defaults", ex);
+            user = null;
         }
-        Multibody.LOGGER.info("[multibody] config: interval={}s warn={}s damagePull={} suppress={}s revive={} essenceDespawn={}s",
-            defaultIntervalSec, warnSeconds, damagePull, damagePullSuppressSec, reviveDefault, essenceDespawnSec);
+        if (user != null) {
+            applyValues(user);
+        }
+        try {
+            JsonObject merged = snapshot();
+            // 用户多写的未知顶层键原样保留（别吃掉手动实验的键）；floors 由 snapshot 重建
+            if (user != null) {
+                for (String key : user.keySet()) {
+                    if (!merged.has(key)) {
+                        merged.add(key, user.get(key));
+                    }
+                }
+            }
+            if (user == null || !merged.equals(user)) {
+                Files.createDirectories(file.getParent());
+                Files.writeString(file, PERSIST.toJson(merged), StandardCharsets.UTF_8);
+                Multibody.LOGGER.info("[multibody] config {}",
+                    user == null ? "template written" : "merged missing keys: " + file);
+            }
+        } catch (Exception ex) {
+            Multibody.LOGGER.warn("[multibody] config write failed", ex);
+        }
+        Multibody.LOGGER.info("[multibody] config: interval={}s warn={}s damagePull={} suppress={}s revive={} essenceDespawn={}s randomOrder={}",
+            defaultIntervalSec, warnSeconds, damagePull, damagePullSuppressSec, reviveDefault, essenceDespawnSec, randomOrder);
     }
 
-    private static void writeTemplate(Path file) {
-        try {
-            JsonObject root = new JsonObject();
-            root.addProperty("default_interval", 15);
-            root.addProperty("warn_seconds", 3);
-            root.addProperty("damage_pull", true);
-            root.addProperty("damage_pull_suppress_sec", 4);
-            root.addProperty("revive_default", true);
-            root.addProperty("essence_despawn_sec", 300);
-            root.addProperty("random_order", false);
-            JsonObject floors = new JsonObject();
-            floors.addProperty("max_health", 1.0);
-            floors.addProperty("speed", 0.03);
-            floors.addProperty("block_reach", 1.5);
-            floors.addProperty("entity_reach", 1.0);
-            root.add("attribute_floors", floors);
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, PERSIST.toJson(root), StandardCharsets.UTF_8);
-            Multibody.LOGGER.info("[multibody] config template written: {}", file);
-        } catch (Exception ex) {
-            Multibody.LOGGER.warn("[multibody] config template write failed", ex);
+    /** 从文件解析（缺键/坏键回默认并 warn；错位进 attribute_floors 的顶层键迁移出去） */
+    private void applyValues(JsonObject root) {
+        defaultIntervalSec = readInt(root, "default_interval", defaultIntervalSec, 1, 600);
+        warnSeconds = readInt(root, "warn_seconds", warnSeconds, 0, 60);
+        damagePull = readBool(root, "damage_pull", damagePull);
+        damagePullSuppressSec = readInt(root, "damage_pull_suppress_sec", damagePullSuppressSec, 0, 60);
+        reviveDefault = readBool(root, "revive_default", reviveDefault);
+        essenceDespawnSec = readInt(root, "essence_despawn_sec", essenceDespawnSec, 0, 3600);
+        randomOrder = readBool(root, "random_order", randomOrder);
+        JsonObject floors = root.getAsJsonObject("attribute_floors");
+        if (floors != null) {
+            floorMaxHealth = readDouble(floors, "max_health", floorMaxHealth, 0.5, 20.0);
+            floorSpeed = readDouble(floors, "speed", floorSpeed, 0.005, 0.10);
+            floorBlockReach = readDouble(floors, "block_reach", floorBlockReach, 0.5, 4.5);
+            floorEntityReach = readDouble(floors, "entity_reach", floorEntityReach, 0.5, 3.0);
+            // 1.5.0 没自动补键时，用户把 random_order 写进了 floors——迁移到顶层
+            if (!root.has("random_order") && floors.has("random_order")) {
+                randomOrder = readBool(floors, "random_order", randomOrder);
+            }
         }
+    }
+
+    /** 按当前生效值构造完整 config（回写后文件永远反映实际行为） */
+    private JsonObject snapshot() {
+        JsonObject root = new JsonObject();
+        root.addProperty("default_interval", defaultIntervalSec);
+        root.addProperty("warn_seconds", warnSeconds);
+        root.addProperty("damage_pull", damagePull);
+        root.addProperty("damage_pull_suppress_sec", damagePullSuppressSec);
+        root.addProperty("revive_default", reviveDefault);
+        root.addProperty("essence_despawn_sec", essenceDespawnSec);
+        root.addProperty("random_order", randomOrder);
+        JsonObject floors = new JsonObject();
+        floors.addProperty("max_health", floorMaxHealth);
+        floors.addProperty("speed", floorSpeed);
+        floors.addProperty("block_reach", floorBlockReach);
+        floors.addProperty("entity_reach", floorEntityReach);
+        root.add("attribute_floors", floors);
+        return root;
     }
 
     private static int readInt(JsonObject root, String key, int def, int min, int max) {

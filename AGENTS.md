@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.5.0+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.5.1+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -169,6 +169,15 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
+- **2026-10-30（1.5.1，config 缺键合并回写）**：1.5.0 首测翻车——用户**找不到 random_order 键**
+  （模板只在文件不存在时写，1.4.1 生成的老文件不会长出新键），手动加还加进了
+  `attribute_floors` 嵌套里（解析器只认顶层，等于没读到）。两个 UX 缺陷一起修：
+  - **载入后缺键合并回写**：每次进世界把「内置默认 + 用户已设值」的合并结果写回文件，
+    新版本加键自动出现在老 config 里；用户多写的未知顶层键原样保留；
+    文件永远反映当前生效值（snapshot 按字段值构造）。
+  - **错位键迁移**：顶层没有 `random_order` 而 `attribute_floors` 里有 → 迁到顶层（正是用户的文件）。
+  - 日志补打 `randomOrder=`，config 行现在能看到全部 8 组开关。
+  原则：**config 是「活的」——新键必须自己出现在老文件里**，不能指望用户手抄 changelog。
 - **2026-10-30（1.5.0，random_order 随机切换顺序）**：1.4.1 验收通过（config 模板进世界即落盘 +
   残渣消失/预警窗/保底表三项实测全过，用户确认）。实现待办 5：config `random_order`（默认 false）
   为 true 时 `switchToNext` 改为**均匀随机挑一具**——待复活槽也算（轮到就复活，语义与顺序模式一致），
