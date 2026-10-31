@@ -3,6 +3,28 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
+## 2026-11-01 · 1.7.4 饥饿钳制漏了 setter 路径 + M4-3/M4-4
+
+- **为什么**：用户截图显示面板里三行都是「饥饿 20/2」——**实际饥饿值远超该身体的上限**。
+  追下去发现 `FoodData.add`（我原来唯一 hook 的钳制点）是**直接写字段**的，
+  而原版另有 `setFoodLevel` 的调用点：最典型的是**和平模式的
+  `ServerPlayer.tickRegeneration()` 每 10 tick `setFoodLevel(food+1)`**——
+  和平下饥饿会一点点涨回 20，完全绕过我的钳制（用户观察"一步一步涨上去"正好对上）。
+- **上下文影响**：
+  ①**"钳制某个值"必须枚举它的全部写入路径再选注入点**。只 hook 一条漏斗（`add`）是典型漏法：
+  字段可能被直接写、被 setter 写、被读档写、被命令写。这次漏的就是 setter。
+  ②顺带补了 `setSaturation` 的钳制（饱和度不得超过 foodLevel 也不得超 cap）。
+  ③**同步值是"比例"这件事有副作用**：服务端发的是 `floor(绝对量/cap×20)`，于是原版 HUD
+  的鸡腿按百分比画——cap 只有 2 时一根鸡腿 = 0.1 点真实饥饿，看着"掉得极快"且读不出绝对值。
+  M4-3 的做法是**不动原版条**（图标/抖动都归原版），只在旁边补一行「饥饿 3/10」+ 份数。
+  ④**别用 `HudElementRegistry.replaceElement` 做"补充信息"**：那是整个替换，原版图标会消失。
+  补信息一律用 `attachElementAfter(VanillaHudElements.FOOD_BAR, ...)`。
+  ⑤M4-4 锁槽 tooltip：26.3 用 `DataComponents.TOOLTIP_DISPLAY`（`TooltipDisplay(hideTooltip=true, ...)`），
+  旧的 `HIDE_TOOLTIP` 已不存在——占位符屏障不再弹"屏障"说明。
+  ⑥服务端现在**每秒推一次**状态给有会话的玩家（`tickCount % 20`），HUD 与面板都靠它刷新；
+  没会话 / 原版客户端 `canSend=false`，常态零开销。
+
+
 ## 2026-11-01 · 1.7.3 验收通过
 
 - **为什么**：用户截图确认面板排版正常（三按钮等分、无重叠、卡片居中），并重新验证了一遍功能。

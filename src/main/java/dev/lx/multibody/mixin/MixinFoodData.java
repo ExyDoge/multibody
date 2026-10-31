@@ -11,11 +11,16 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * 饥饿「比例门槛 + 绝对池子」（DESIGN.md §3 v1.3）：
  * - add（两条 eat 重载的共同漏斗）TAIL：进食封顶到 body 上限，饱和度钳到 foodLevel；
+ * - **setFoodLevel / setSaturation 入口处钳制**（1.7.4 补）：`add` 是**直接写字段**的，
+ *   而原版还有别的路径走 setter —— 最典型的是**和平模式的 `ServerPlayer.tickRegeneration()`**
+ *   每 10 tick `setFoodLevel(food+1)` 把饥饿一点点顶回 20（用户实测：面板显示「饥饿 20/2」，
+ *   而且是"一步一步涨上去的"）。只堵 `add` 等于漏掉所有 setter 路径。
  * - tick 两个回血门槛常量按 cap 缩放：快回血 20 → capInt（满池），慢回血 18 → capInt×0.9。
  * 无条目（cap=20）时全部恒等返回，vanilla 行为不变。
  */
@@ -58,6 +63,29 @@ public abstract class MixinFoodData implements FoodDataPlayerRef {
         if (this.getSaturationLevel() > this.getFoodLevel()) {
             this.setSaturation(this.getFoodLevel());
         }
+    }
+
+    /**
+     * 钳制**所有** setFoodLevel 写入（不止 `add`）。
+     * ⚠ 教训：`add` 内部直接写字段，原版另有 setter 调用点（和平模式回血、读档、命令），
+     * 只 hook 一个入口必然漏。凡"钳制某个值"，先枚举它的**全部写入路径**再选注入点。
+     */
+    @ModifyVariable(method = "setFoodLevel", at = @At("HEAD"), argsOnly = true)
+    private int multibody$clampSetFoodLevel(int foodLevel) {
+        if (this.multibody$player == null) {
+            return foodLevel;
+        }
+        return Math.min(foodLevel, MultibodyHunger.capOf(this.multibody$player.getUUID()));
+    }
+
+    /** 饱和度同样钳制：不能超过当前 foodLevel，也不能超过 cap */
+    @ModifyVariable(method = "setSaturation", at = @At("HEAD"), argsOnly = true)
+    private float multibody$clampSetSaturation(float saturation) {
+        if (this.multibody$player == null) {
+            return saturation;
+        }
+        int cap = MultibodyHunger.capOf(this.multibody$player.getUUID());
+        return Math.min(saturation, Math.min(this.getFoodLevel(), cap));
     }
 
     @ModifyExpressionValue(method = "tick", at = @At(value = "CONSTANT", args = "intValue=20"))

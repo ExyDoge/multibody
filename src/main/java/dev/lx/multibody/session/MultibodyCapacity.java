@@ -54,6 +54,11 @@ public final class MultibodyCapacity {
     private static ItemStack createPlaceholder() {
         ItemStack stack = new ItemStack(Items.BARRIER);
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(MARKER.copy()));
+        // 隐藏 tooltip（M4-4）：占位符是屏障，鼠标悬停会弹「屏障」说明——
+        // 那是纯噪音，玩家只该看到"这格锁住了"。26.3 的开关是 TOOLTIP_DISPLAY
+        // （HIDE_TOOLTIP 已移除），构造一个 hideTooltip=true 的实例即可。
+        stack.set(DataComponents.TOOLTIP_DISPLAY, new net.minecraft.world.item.component.TooltipDisplay(
+            true, new java.util.LinkedHashSet<>()));
         return stack;
     }
 

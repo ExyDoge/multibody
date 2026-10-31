@@ -9,6 +9,8 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
@@ -61,6 +63,13 @@ public final class MultibodyClient implements ClientModInitializer {
                 return 1;
             })));
 
+        // 饥饿读数（M4-3）：分身后每具身体的饥饿上限只有 20/n，原版鸡腿画的是**百分比**
+        // （同步值 = 绝对量/cap×20），份数一多看着掉得飞快、也读不出自己这一份还剩多少。
+        // 这里**不动原版条**（图标/抖动/闪烁都留给原版），只在它右边补一行绝对读数 + 份数。
+        // ⚠ 别用 replaceElement——那会把原版图标整个换掉，我画的只有文字。
+        HudElementRegistry.attachElementAfter(VanillaHudElements.FOOD_BAR, id("hunger_readout"),
+            new HungerBarElement());
+
         Multibody.LOGGER.info("[multibody] client initialized");
     }
 
@@ -100,5 +109,17 @@ public final class MultibodyClient implements ClientModInitializer {
     /** 供状态栏 / 其他客户端代码判断是否装了 companion */
     public static Identifier id(String path) {
         return Identifier.fromNamespaceAndPath("multibody", path);
+    }
+
+    /** 「N 份」标签（饥饿上限换算回份数，用于 HUD 提示） */
+    static String partsLabel() {
+        MultibodyNetworking.StatePayload s = state;
+        return s == null || !s.active() ? "" : (s.bodies().size() + " 份");
+    }
+
+    /** 当前操控的那具身体（快照第 0 项 = 你自己），没会话返回 null */
+    static MultibodyNetworking.BodyView self() {
+        MultibodyNetworking.StatePayload s = state;
+        return s != null && s.active() && !s.bodies().isEmpty() ? s.bodies().get(0) : null;
     }
 }
