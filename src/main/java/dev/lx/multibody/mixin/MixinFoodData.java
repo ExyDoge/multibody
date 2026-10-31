@@ -88,6 +88,32 @@ public abstract class MixinFoodData implements FoodDataPlayerRef {
         return Math.min(saturation, Math.min(this.getFoodLevel(), cap));
     }
 
+    /**
+     * `needsFood()` 是「还能不能吃」的判据，原版写死 `foodLevel < 20`。
+     * 分身后 cap 可能只有 2，foodLevel 被钳在 2 → 原版判据永远为 true →
+     * **玩家可以无限进食，但吃进去的饥饿立刻被钳回去**（用户 1.7.4 实测：enable 8 时无限吃、饥饿不涨）。
+     * 修 = 把常量 20 换成该身体的 cap。
+     */
+    @ModifyExpressionValue(method = "needsFood", at = @At(value = "CONSTANT", args = "intValue=20"))
+    private int multibody$needsFoodCap(int original) {
+        return this.multibody$player == null
+            ? original
+            : MultibodyHunger.capOf(this.multibody$player.getUUID());
+    }
+
+    /**
+     * `hasEnoughFood()` 是疾跑/跳跃的门槛（原版写死 `foodLevel > 6`，即 30%），
+     * 同样按 cap 比例缩放——否则 cap=2 时永远不够、cap=20 时又太松。
+     */
+    @ModifyExpressionValue(method = "hasEnoughFood", at = @At(value = "CONSTANT", args = "floatValue=6.0"))
+    private float multibody$hasEnoughFoodThreshold(float original) {
+        if (this.multibody$player == null) {
+            return original;
+        }
+        int cap = MultibodyHunger.capOf(this.multibody$player.getUUID());
+        return cap >= 20 ? original : cap * 0.3f;
+    }
+
     @ModifyExpressionValue(method = "tick", at = @At(value = "CONSTANT", args = "intValue=20"))
     private int multibody$fastRegenThreshold(int original) {
         return this.multibody$player == null

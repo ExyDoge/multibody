@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.7.4+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.7.5+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,13 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.7.5，enable 8 可以无限进食但不涨饥饿）**：1.7.4 把饥饿钳到 cap（8 份时 cap=2）后，
+  `FoodData.needsFood()` 里**写死的 `foodLevel < 20`** 永远为 true → 能一直吃、吃进去立刻被钳回 2。
+  修 = `needsFood` 的常量 20 换成 cap；顺带 `hasEnoughFood`（疾跑门槛，常量 6.0=30%）换成 cap×0.3。
+  **判准：钳制一个值 = 钳制它所在的所有判据**。钳了值不改阈值，判据就永远不满足；
+  排查顺序是先找所有**写这个数的常量**，再逐个问"cap 变小后它还成立吗"。
+  症状学：「能操作但没效果」= 前置判据通过、实际写入被钳，两处用了不同的基准值。
 
 - **2026-11-01（1.7.4，饥饿钳制漏了 setter + M4-3 饥饿读数 + M4-4 tooltip）**：
   - 🔴 **真 bug**：面板三行都显示「饥饿 20/2」——实际饥饿远超该身体上限。根因：`FoodData.add`
