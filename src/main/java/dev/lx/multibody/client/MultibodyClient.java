@@ -67,8 +67,11 @@ public final class MultibodyClient implements ClientModInitializer {
         // （同步值 = 绝对量/cap×20），份数一多看着掉得飞快、也读不出自己这一份还剩多少。
         // 这里**不动原版条**（图标/抖动/闪烁都留给原版），只在它右边补一行绝对读数 + 份数。
         // ⚠ 别用 replaceElement——那会把原版图标整个换掉，我画的只有文字。
+        // ① 图标换成"按绝对饥饿画"（cap 小的时候一眼看出份小）
+        HudElementRegistry.replaceElement(VanillaHudElements.FOOD_BAR, HungerBarElement::new);
+        // ② 右边补一行精确读数（绝对量 + 份数）——图标只能到"半格"精度
         HudElementRegistry.attachElementAfter(VanillaHudElements.FOOD_BAR, id("hunger_readout"),
-            new HungerBarElement());
+            new HungerReadoutElement());
 
         Multibody.LOGGER.info("[multibody] client initialized");
     }

@@ -5,33 +5,72 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.network.chat.Component;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.effect.MobEffects;
 
 /**
- * 饥饿绝对读数（M4-3）：挂在原版 FOOD_BAR 之后，只补文字，不动原版鸡腿。
+ * 原版饥饿条的替代品（M4-3，1.7.6 起是**真替换**）。
  *
- * <p><b>为什么需要</b>：服务端把饥饿同步成**缩放值**（绝对量 / cap × 20），原版 HUD 就按
- * 「x/20」画鸡腿。分身后每具身体 cap 只有 20/n，于是同样的真实饥饿在屏幕上缩得很快，
- * 玩家既看不出"我这具还剩几点"，也看不出"我的池子有多大"。
+ * <p><b>为什么必须换</b>：服务端把饥饿同步成**比例**（绝对量 / cap × 20），原版鸡腿就按
+ * 「x/20」画。分身后每具身体 cap 只有 20/n，于是 cap=2 时**一根鸡腿 = 0.1 点真实饥饿**，
+ * 掉得飞快、也读不出自己这一份还剩多少。
  *
- * <p><b>做法</b>：原版条保留（图标/低饥饿抖动/闪烁全归原版），在它右下方补一行
- * 「饥饿 3/10」的绝对值，再补一行当前份数。没有会话时什么都不画。
+ * <p><b>换成什么</b>：图标数量改按**绝对饥饿**画（1 个鸡腿 = 2 点真实饥饿，与原版同一刻度），
+ * 于是 cap=2 的身体看上去就是"短短两格"——一眼就知道自己这份很小。
+ * 无会话 / cap≥20 时**完全交还原版**（连抖动、饥饿效果贴图都是原版行为）。
+ *
+ * <p>贴图直接复用原版的 `minecraft:hud/food_full|food_half|food_empty`（以及 Hunger 效果版），
+ * 坐标也照抄原版：x 从 `width/2 + 91` 起、每格 8px 往左、y = `height - 39`、每格 9×9。
  */
 public final class HungerBarElement implements HudElement {
+    private static final Identifier FOOD_FULL = Identifier.withDefaultNamespace("hud/food_full");
+    private static final Identifier FOOD_HALF = Identifier.withDefaultNamespace("hud/food_half");
+    private static final Identifier FOOD_EMPTY = Identifier.withDefaultNamespace("hud/food_empty");
+    private static final Identifier FOOD_FULL_HUNGER = Identifier.withDefaultNamespace("hud/food_full_hunger");
+    private static final Identifier FOOD_HALF_HUNGER = Identifier.withDefaultNamespace("hud/food_half_hunger");
+    private static final Identifier FOOD_EMPTY_HUNGER = Identifier.withDefaultNamespace("hud/food_empty_hunger");
+
+    /** 原版元素：cap≥20 或没有会话时直接转发给它 */
+    private final HudElement original;
+
+    public HungerBarElement(HudElement original) {
+        this.original = original;
+    }
+
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, DeltaTracker deltaTracker) {
         MultibodyNetworking.BodyView self = MultibodyClient.self();
-        if (self == null || self.reviving()) {
-            return; // 没会话 / 待复活：不画
+        if (self == null || self.reviving() || self.foodCap() >= 20) {
+            original.extractRenderState(g, deltaTracker); // 原版行为，一字不改
+            return;
         }
         Minecraft mc = Minecraft.getInstance();
-        // 原版饥饿条在底部中央偏右（hotbar 之上）；文字摆在它右侧空档
-        int x = g.guiWidth() / 2 + 96;
-        int y = g.guiHeight() - 39;
+        if (mc.player == null) {
+            return;
+        }
+        boolean hungerEffect = mc.player.hasEffect(MobEffects.HUNGER);
+        Identifier full = hungerEffect ? FOOD_FULL_HUNGER : FOOD_FULL;
+        Identifier half = hungerEffect ? FOOD_HALF_HUNGER : FOOD_HALF;
+        Identifier empty = hungerEffect ? FOOD_EMPTY_HUNGER : FOOD_EMPTY;
 
-        g.text(mc.font, Component.literal(String.format("饥饿 %d/%d", self.food(), self.foodCap())),
-            x, y, 0xFFFFD070);
-        g.text(mc.font, Component.literal(MultibodyClient.partsLabel()),
-            x, y + 10, 0xFF9A9A9A);
+        int right = g.guiWidth() / 2 + 91;
+        int y = g.guiHeight() - 39;
+        int food = self.food(); // **绝对值**，不是缩放值
+
+        // 原版：10 个图标，第 i 个画在 right - i*8 - 9，每格代表 2 点饥饿
+        for (int i = 0; i < 10; i++) {
+            int x = right - i * 8 - 9;
+            int points = i * 2 + 1; // 该图标"前半"对应的饥饿点
+            Identifier sprite;
+            if (points < food) {
+                sprite = full;
+            } else if (points == food) {
+                sprite = half;
+            } else {
+                sprite = empty;
+            }
+            g.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, x, y, 9, 9);
+        }
     }
 }

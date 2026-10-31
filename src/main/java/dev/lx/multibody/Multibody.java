@@ -32,16 +32,16 @@ public class Multibody implements ModInitializer {
         // 客户端 companion 的 payload 注册 + 动作接收（原版客户端 canSend=false，静默跳过）
         MultibodyServerNet.register();
         ServerTickEvents.END_SERVER_TICK.register(FakePlayerManager::tick);
-        // 每 20 tick 给「有会话的玩家」推一次状态：面板倒计时与 HUD 饥饿条都靠它刷新。
-        // 只在有会话时推，原版客户端 canSend=false 自动跳过——常态零开销。
+        // 每 20 tick 给**所有**玩家推一次状态：面板倒计时与 HUD 饥饿读数都靠它刷新。
+        // ⚠ 不能只推「有会话的玩家」：reset / disable 之后会话没了，客户端会永远停在
+        //   上一份快照上（1.7.5 实测：reset 回原版值后 HUD 仍显示旧的「饥饿 3/3」）。
+        //   原版客户端 canSend=false 自动跳过，所以常态只是一次空检查。
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (server.getTickCount() % 20 != 0) {
                 return;
             }
             for (ServerPlayer online : server.getPlayerList().getPlayers()) {
-                if (MultibodySessions.has(online.getUUID())) {
-                    MultibodyServerNet.push(online);
-                }
+                MultibodyServerNet.push(online);
             }
         });
         ServerTickEvents.END_SERVER_TICK.register(MultibodySessions::tickAll);

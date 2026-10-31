@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.7.5+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.7.6+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,18 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.7.6，原版值仍显示旧读数 + 真替换原版饥饿条）**：
+  ①reset 回原版值后 HUD 仍显示「饥饿 3/3」——服务端**只给有会话的玩家推状态**，会话没了就永远停在
+  最后一份快照。修 = 给所有玩家每秒推（原版客户端 canSend=false 自动跳过）。
+  **判准：只要存在"只在某条件下推"的同步，就要问"条件不再成立时客户端怎么办"。**
+  ②用户要求改原版饥饿条渲染 → 用 `HudElementRegistry.replaceElement(VanillaHudElements.FOOD_BAR,
+  HungerBarElement::new)`，**自己按绝对饥饿画图标**（1 鸡腿 = 2 点，与原版同刻度），
+  cap≥20 / 无会话时**转发给原版元素**（回调能拿到原实例）。
+  坐标与贴图照抄 `javap -c Hud.extractFood`：x 从 `guiWidth/2+91` 起、每格往左 8px、9×9、
+  y = `guiHeight-39`、贴图 `minecraft:hud/food_full|half|empty`（Hunger 效果另有三张 `_hunger`）、
+  pipeline `RenderPipelines.GUI_TEXTURED`。
+  ③文字读数拆成 `HungerReadoutElement` 单独挂（图标只有半格精度）。
 
 - **2026-11-01（1.7.5，enable 8 可以无限进食但不涨饥饿）**：1.7.4 把饥饿钳到 cap（8 份时 cap=2）后，
   `FoodData.needsFood()` 里**写死的 `foodLevel < 20`** 永远为 true → 能一直吃、吃进去立刻被钳回 2。
