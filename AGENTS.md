@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.6.0+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.6.1+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -168,6 +168,17 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-10-31（1.6.1，属性池在恢复路径上没生效）**：1.6.0 实测**全过**（用户：属性池/边界开关
+  四条都对），但补了一句「一开始 attack_damage 好像溢出了，后面正常了」——不是溢出，是**没摊**。
+  `preAttrs` 只在 `applySplitPool`（enable 那一刻）填；恢复挂起会话走 `restored()` 读
+  `splitBases`，而 1.5.1 时代的旧快照**没有这个字段** → 池里属性完全不参与均分，看到的是满值。
+  修 = 新增 `reconcileSplitPool()`，恢复后按**当前 config** 对账：
+  config 有而快照没有 → 以当前基值补进 pre 并当场摊分；config 删了而快照还有 → **保留**
+  （值已摊在各身体 .dat 里，删 pre = 合并没封顶 = 永久缩水）。
+  **这是「会话级状态必须在恢复路径上对账」的第三个实例**（前两个：revive/damagePull 没读回、
+  移速 base 被原版覆盖）——凡「只在一条入口写入、恢复时只读快照」的状态，都要问：
+  老快照没这个字段会怎样？答案是按当前 config 对账，而不是静默跳过。
 
 - **2026-10-31（1.6.0，待办 6 + 8：属性池 + 边界开关，一起做）**：
   - **config 新增 5 键**：`split_attributes`（数组，属性 id 列表）/ `idle_hunger=true` /

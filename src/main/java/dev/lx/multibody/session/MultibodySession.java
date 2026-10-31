@@ -549,6 +549,52 @@ public final class MultibodySession {
             || holder.equals(Attributes.ENTITY_INTERACTION_RANGE);
     }
 
+    /**
+     * 恢复挂起会话后，把「当前 config 的属性池」与快照对账（1.6.0 实测缺口）。
+     *
+     * 为什么需要：`splitBases` 只在挂起那一刻写。若玩家在**挂起期间**改了
+     * `split_attributes`（或快照本来就是 1.5.1 时代写的、压根没有 splitBases），
+     * 恢复出来的会话 preAttrs 是空的 → 那些属性**根本不参与均分**，
+     * 玩家看到的仍是满值（用户实测：「一开始 attack_damage 好像溢出了，重新 enable 后才正常」）。
+     *
+     * 对账规则：config 里有、preAttrs 里没有 → 以当前基值为 pre 补进来并当场摊分；
+     * preAttrs 里有、config 里已经没有 → **保留**（它已经在各身体 .dat 里被摊薄了，
+     * 留着才能在 mergeBack 时原样还回去，删了就是永久缩水）。
+     */
+    public void reconcileSplitPool() {
+        List<Holder<Attribute>> pool = splitPool();
+        if (pool.isEmpty()) {
+            return;
+        }
+        int n = fakes.size() + 1;
+        List<ServerPlayer> bodies = new ArrayList<>();
+        bodies.add(self);
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            bodies.add(e.player());
+        }
+        for (Holder<Attribute> holder : pool) {
+            if (preAttrs.containsKey(holder)) {
+                continue; // 快照里已有，各身体的 .dat 就带着自己那份，不必重摊
+            }
+            if (self.getAttribute(holder) == null) {
+                continue;
+            }
+            double pre = attrBase(self, holder);
+            if (!Double.isFinite(pre) || pre <= 0) {
+                Multibody.LOGGER.warn("[multibody] split_attributes: {} 当前基值异常（{}），跳过",
+                    holder.value().getDescriptionId(), pre);
+                continue;
+            }
+            preAttrs.put(holder, pre);
+            double share = pre / n;
+            for (ServerPlayer body : bodies) {
+                setAttrBase(body, holder, share);
+            }
+            Multibody.LOGGER.info("[multibody] split_attributes: 恢复时补入 {}（pre={}, 每具={}）",
+                holder.value().getDescriptionId(), pre, share);
+        }
+    }
+
     /** 属性池均分：记录启用前基值 → 各身体 base = pre/n（保底只覆盖四项基础，DESIGN §3） */
     private void applySplitPool(int n) {
         preAttrs.clear();
@@ -567,6 +613,11 @@ public final class MultibodySession {
                 continue;
             }
             double base = attrBase(self, holder);
+            if (!Double.isFinite(base) || base < 0) {
+                Multibody.LOGGER.warn("[multibody] split_attributes: {} 基值非法（{}），跳过",
+                    holder.value().getDescriptionId(), base);
+                continue;
+            }
             preAttrs.put(holder, base);
             double share = base / n;
             for (ServerPlayer body : bodies) {

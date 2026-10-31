@@ -181,6 +181,9 @@ public final class MultibodyPersist {
         var cfg = dev.lx.multibody.MultibodyConfig.get();
         session.setRevive(MultibodySettings.loadReviveOrDefault(server, ownerId, cfg.reviveDefault()));
         session.setDamagePull(MultibodySettings.loadDamagePullOrDefault(server, ownerId, cfg.damagePull()));
+        // config 的 split_attributes 可能在挂起期间被改过（或快照来自没有 splitBases 的旧版本）：
+        // 不补这一步，池里的属性就不参与均分，玩家看到的是满值（1.6.0 实测「一开始攻击力溢出」）。
+        session.reconcileSplitPool();
         MultibodySessions.create(session);
         forget(server, ownerId);
         // 真身自己那份属性基值：原版 load 已把速度打回 0.1，这里按快照补回（其余三项无害重写）
