@@ -2,6 +2,7 @@ package dev.lx.multibody;
 
 import dev.lx.multibody.command.MultibodyCommand;
 import dev.lx.multibody.fake.FakePlayerManager;
+import dev.lx.multibody.net.MultibodyServerNet;
 import dev.lx.multibody.session.MultibodyCapacity;
 import dev.lx.multibody.session.MultibodySession;
 import dev.lx.multibody.session.MultibodySessions;
@@ -28,6 +29,8 @@ public class Multibody implements ModInitializer {
     public void onInitialize() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
             MultibodyCommand.register(dispatcher));
+        // 客户端 companion 的 payload 注册 + 动作接收（原版客户端 canSend=false，静默跳过）
+        MultibodyServerNet.register();
         ServerTickEvents.END_SERVER_TICK.register(FakePlayerManager::tick);
         ServerTickEvents.END_SERVER_TICK.register(MultibodySessions::tickAll);
         ServerTickEvents.END_SERVER_TICK.register(MultibodyCapacity::tickAll);

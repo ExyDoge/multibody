@@ -3,6 +3,28 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
+## 2026-10-31 · 1.7.0 M4 第一波：客户端 companion = **控制面板**，不是 HUD
+
+- **为什么**：用户纠正了 M4 的形态——「HUD？啊，可能是我之前描述的问题，其实想要的是控制面板，
+  用快捷键/命令触发就行」。所以不做常驻 HUD，做成**按需弹出的面板**：快捷键（默认 M）+ 客户端命令
+  `/multibodypanel` 两条入口，面板里看全所有身体并直接点按钮发动作。
+- **上下文影响**：
+  ①**26.3 的 GUI 是"抽取渲染状态"模型**：`Screen.extractRenderState(GuiGraphicsExtractor,int,int,float)`，
+  没有旧的 `render(GuiGraphics,...)`，也没有 `GuiGraphics` 这个类（`javap` 直接找不到）。
+  绘制 API 在 `GuiGraphicsExtractor`：`fill / text / centeredText / blit / blitSprite`。
+  **以后写任何客户端界面，先 javap 这个类**，照旧版记忆写必然编译不过。
+  ②**屏幕容器也换了**：`Minecraft` 上没有 `screen`/`setScreen` 字段与方法，改用
+  `client.gui.screen()` 读、`client.gui.setScreen(s)` 写（`Minecraft.setScreenAndShow` 也在，
+  但它有额外副作用，面板用 `gui.setScreen` 最稳）。
+  ③**HUD 侧的 Fabric API 也换代了**：`HudRenderCallback` 已不存在，现在是
+  `HudElementRegistry` + `HudElement.extractRenderState`（这次没用到，但记下来）。
+  ④**面板动作一律走命令实现**（`performPrefixedCommand("multibody enable N")`），
+  不另写一套逻辑——否则「enable = 回收→重新摊分」这种语义迟早和命令漂移。
+  ⑤**网络回调不在主线程**（和 DISCONNECT 同一个坑）：收到动作先 `context.server().execute(...)`。
+  ⑥两个 payload 类必须放**通用侧**（`net/` 包，不在 `client/`）——PayloadTypeRegistry 在
+  `onInitialize` 注册，专用服务端也要能加载；只有真正碰客户端类的代码才进 client entrypoint。
+
+
 ## 2026-10-31 · 1.6.1 验收通过（用户实测 /attribute ... base get = 0.5 = 1/2）
 
 - **为什么**：用户一度以为「攻击伤害不是 1/6」，游戏内 `/attribute ... base get` 得 0.5 —— 因为

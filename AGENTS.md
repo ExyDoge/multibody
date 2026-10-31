@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.6.1+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.7.0+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -144,6 +144,23 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   （本 mod 走 `MultibodyPersist` 的 JSON；且要在 `setGameMode` 之后写，它内部会走 `onUpdateAbilities` 再写一次）。
 - `ClientboundKeepAlivePacket.getId()` / `ServerboundKeepAlivePacket(long)`。
 
+### 26.3 客户端 API（M4 实测，旧版记忆一律作废）
+
+- ⚠ **GUI 绘制 = 抽取渲染状态**：`Screen.extractRenderState(GuiGraphicsExtractor g, int mouseX,
+  int mouseY, float partialTick)`。**没有 `GuiGraphics` 这个类**（javap 直接 not found），
+  也没有 `Screen.render(...)`。绘制 API 全在 `GuiGraphicsExtractor`：
+  `fill(x1,y1,x2,y2,argb)` / `text(Font,String,x,y,color)` / `centeredText(...)` / `blit` / `blitSprite`。
+- ⚠ **屏幕容器换了**：`Minecraft` 上**没有** `screen` 字段也没有 `setScreen` 方法 →
+  读用 `client.gui.screen()`，写用 `client.gui.setScreen(s)`（`Screen.onClose` 内部也是这么关的）。
+- ⚠ **HUD 侧 Fabric API 换代**：`HudRenderCallback` 已删除，现在是
+  `net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry` +
+  `HudElement.extractRenderState(GuiGraphicsExtractor, DeltaTracker)`，
+  锚点常量在 `VanillaHudElements`（MISC_OVERLAYS / BOSS_BAR / CHAT …）。
+- 客户端入口必须在 `fabric.mod.json` 的 `entrypoints.client`；**payload 类放通用侧**
+  （`net/` 包）——`PayloadTypeRegistry` 在 `onInitialize` 注册，专用服务端也要能加载它们。
+- 网络回调（`ServerPlayNetworking` 的 handler）**不保证在主线程**，改世界前先
+  `context.server().execute(...)`（与 DISCONNECT 同一个坑）。
+
 ### 运行期排查事实（2026-10-24 实测轮补充）
 
 - **原版默认吞命令异常栈**（Commands.java:337-357）：非 IDE / debug 下只发聊天报错
@@ -168,6 +185,22 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-10-31（1.7.0，M4 第一波：客户端控制面板）**：用户纠正形态——**要的是控制面板，不是常驻 HUD**，
+  用快捷键 / 命令触发。落地：
+  - `client/MultibodyClient`（client entrypoint）：KeyMapping（默认 M，Category.MISC）+
+    客户端命令 `/multibodypanel`，两条入口都开 `client/PanelScreen`。
+  - `client/PanelScreen`：一屏看全所有身体（名字 / 血条 / 饥饿 / 待复活灰显）+ 概要行
+    （份数 / 死亡路线 / 救场 / 顺序 / 周期 / 倒计时）+ 四个按钮（开启或改份数 / 切下一具 /
+    关闭会话 / 关面板）。`isPauseScreen()=false`——单机也不暂停世界。
+  - `net/MultibodyNetworking`：两个 payload（`StatePayload` 服务端→客户端快照、
+    `ActionPayload` 客户端→服务端动作）。**不每 tick 推**：面板打开请求一次、动作后服务端回推一次、
+    面板每秒轮询一次。
+  - `net/MultibodyServerNet`：注册 payload + 收动作。**动作一律转成命令**
+    （`performPrefixedCommand("multibody enable N" / "multibody disable")`）——语义不与命令漂移。
+  - ⚠ **26.3 客户端 API 全换代**（见「26.x API 改名备忘」新增的三条）：GUI 是
+    `extractRenderState(GuiGraphicsExtractor,...)`、屏幕容器是 `client.gui.screen()/setScreen()`、
+    HUD 是 Fabric `HudElementRegistry`。
 
 - **2026-10-31（1.6.1，属性池在恢复路径上没生效）→ 已验收通过**：1.6.0 实测**全过**（用户：属性池/边界开关
   四条都对），但补了一句「一开始 attack_damage 好像溢出了，后面正常了」——不是溢出，是**没摊**。
@@ -610,5 +643,9 @@ M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.4 维护修复与验收�
 7. ~~**§3 机制**：attribute_floors 可配~~ → **1.4.0 已进 config**
 8. ~~**§6/§7 边界**：idle_hunger / show_in_tab / warn_phantom / 睡觉「假人视作已睡」跳夜~~ → **1.6.0 全部落地**
    （essence_despawn_sec 已随 1.4.0 进 config，0=永不消失）
-9. **M4 客户端**（可选）：companion（HUD 血条/倒计时/快捷键）+ 锁槽 UI（占位符变灰，
-   现屏障图标替代）+ 假人 advancement 屏蔽
+9. **M4 客户端**（分 6 项，第 1 波已落地）：
+   - ~~M4-0 客户端入口骨架~~ / ~~M4-1 网络通道~~ / ~~M4-2 控制面板~~ → **1.7.0 落地**
+     （形态经用户纠正：**控制面板，不是常驻 HUD**，快捷键 M + `/multibodypanel` 触发）
+   - M4-3 面板内各槽血条更细的可视化（当前是「名字 + 血条 + 饥饿」的单行版，够用但朴素）
+   - M4-4 锁槽 UI：锁定格画灰色遮罩，替代现在的屏障图标（要动 GUI 层，风险最独立）
+   - M4-5 假人 advancement 屏蔽的客户端侧收尾（服务端 mixin 已屏蔽，客户端无残留）
