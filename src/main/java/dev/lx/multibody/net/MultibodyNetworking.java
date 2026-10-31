@@ -3,6 +3,7 @@ package dev.lx.multibody.net;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.Identifier;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -44,8 +45,11 @@ public final class MultibodyNetworking {
                                String interval, int secondsUntilSwitch, List<BodyView> bodies)
         implements CustomPacketPayload {
 
-        public static final CustomPacketPayload.Type<StatePayload> TYPE =
-            CustomPacketPayload.createType("multibody:state");
+        // ⚠ 不能用 CustomPacketPayload.createType("multibody:state")：那个方法把字符串当 **path**，
+        // 走 Identifier.withDefaultNamespace 拼成 "minecraft:multibody:state" → 含非法字符直接炸
+        // （1.7.0 首测 ExceptionInInitializerError）。必须自己拼带命名空间的 Identifier。
+        public static final CustomPacketPayload.Type<StatePayload> TYPE = new CustomPacketPayload.Type<>(
+            Identifier.fromNamespaceAndPath("multibody", "state"));
 
         public static final StreamCodec<FriendlyByteBuf, StatePayload> CODEC =
             CustomPacketPayload.codec(StatePayload::write, StatePayload::read);
@@ -95,8 +99,8 @@ public final class MultibodyNetworking {
         /** 合并回收并关闭会话 */
         public static final int ACTION_DISABLE = 3;
 
-        public static final CustomPacketPayload.Type<ActionPayload> TYPE =
-            CustomPacketPayload.createType("multibody:action");
+        public static final CustomPacketPayload.Type<ActionPayload> TYPE = new CustomPacketPayload.Type<>(
+            Identifier.fromNamespaceAndPath("multibody", "action"));
 
         public static final StreamCodec<FriendlyByteBuf, ActionPayload> CODEC =
             CustomPacketPayload.codec(

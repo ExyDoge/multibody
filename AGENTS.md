@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.7.0+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.7.1+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -160,6 +160,12 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   （`net/` 包）——`PayloadTypeRegistry` 在 `onInitialize` 注册，专用服务端也要能加载它们。
 - 网络回调（`ServerPlayNetworking` 的 handler）**不保证在主线程**，改世界前先
   `context.server().execute(...)`（与 DISCONNECT 同一个坑）。
+- ⚠ **`CustomPacketPayload.createType(String)` 收的是 path 不是完整 id**：传 `"multibody:state"`
+  会被 `Identifier.withDefaultNamespace` 拼成 `minecraft:multibody:state` → 冒号非法 →
+  `IdentifierException` → `ExceptionInInitializerError` → **main entrypoint 整段失败、启动即崩**
+  （1.7.0 首测实测）。正确写法：
+  `new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("multibody", "state"))`。
+  这类字符串**编译期不校验**，"构建成功"不等于"能启动"。
 
 ### 运行期排查事实（2026-10-24 实测轮补充）
 
@@ -185,6 +191,16 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-10-31（1.7.1，1.7.0 首测启动崩）**：payload 的 `Type` 用
+  `CustomPacketPayload.createType("multibody:state")` 建——那个方法收的是 **path**，
+  拼成 `minecraft:multibody:state` 后冒号非法 → 静态初始化抛 `IdentifierException` →
+  `ExceptionInInitializerError` → **main entrypoint 失败、游戏启动即崩**。
+  修 = `new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("multibody","state"))`。
+  教训：①`createType` 的签名有歧义，凡"往 Identifier 家族 API 塞 ns:path 字符串"先确认要 path 还是 id；
+  ②看 `ExceptionInInitializerError` 要顺 `Caused by` 找**第一个非 loader 帧**（报错点写的
+  `MultibodyServerNet.register` 是受害者，真凶在 `MultibodyNetworking$StatePayload.<clinit>`）；
+  ③字符串常量在编译期不校验，新增 payload / 注册键时要专门想"它什么时候被校验"。
 
 - **2026-10-31（1.7.0，M4 第一波：客户端控制面板）**：用户纠正形态——**要的是控制面板，不是常驻 HUD**，
   用快捷键 / 命令触发。落地：

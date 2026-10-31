@@ -3,6 +3,22 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
+## 2026-10-31 · 1.7.1 首测启动炸：payload id 用了 `createType("multibody:state")`
+
+- **为什么**：`CustomPacketPayload.createType(String)` 收的是 **path**，内部走
+  `Identifier.withDefaultNamespace(path)` → 拼成 `minecraft:multibody:state`，冒号是非法字符，
+  类静态初始化直接抛 `IdentifierException` → `ExceptionInInitializerError` → **整个 main entrypoint 失败、游戏启动即崩**。
+  修 = 自己拼 `new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("multibody","state"))`。
+- **上下文影响**：
+  ①**`createType` 的签名看着像收完整 id，实际只收 path**——凡遇到「把 `ns:path` 字符串塞进
+  `Identifier` 家族 API」的地方，先确认对方要的是 path 还是完整 id；26.x 里这类方法名歧义不止一处。
+  ②**静态初始化里的错误会把 entrypoint 整段带崩**：报错栈看起来指向 `MultibodyServerNet.register`，
+  真凶却在 `MultibodyNetworking$StatePayload.<clinit>`。看到 `ExceptionInInitializerError` 要顺着
+  `Caused by` 往下找**第一个不是 loader 的帧**。
+  ③这类错误**编译期完全不报**（字符串是运行时才校验），所以「构建成功」不等于「能启动」——
+  新增 payload / 注册表键这类字符串常量时，要专门想到"它什么时候被校验"。
+
+
 ## 2026-10-31 · 1.7.0 M4 第一波：客户端 companion = **控制面板**，不是 HUD
 
 - **为什么**：用户纠正了 M4 的形态——「HUD？啊，可能是我之前描述的问题，其实想要的是控制面板，
