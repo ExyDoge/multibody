@@ -57,9 +57,15 @@ public final class HungerBarElement implements HudElement {
         int right = g.guiWidth() / 2 + 91;
         int y = g.guiHeight() - 39;
         int food = self.food(); // **绝对值**，不是缩放值
+        int cap = Math.min(20, self.foodCap());
 
-        // 原版：10 个图标，第 i 个画在 right - i*8 - 9，每格代表 2 点饥饿
-        for (int i = 0; i < 10; i++) {
+        // ★ 图标个数 = ceil(cap / 2)，不是恒 10。
+        //   1.7.6 的首版画满 10 格，于是 cap=4 的身体显示成「2 格满 + 8 格空」，
+        //   看起来像只剩 20% 饥饿（用户实测截图）。**空图标应该只表示 cap 内没吃饱的部分**，
+        //   超出 cap 的容量根本不存在，不该画出来。
+        int icons = Math.min(10, (cap + 1) / 2);
+
+        for (int i = 0; i < icons; i++) {
             int x = right - i * 8 - 9;
             int points = i * 2 + 1; // 该图标"前半"对应的饥饿点
             Identifier sprite;
