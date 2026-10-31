@@ -8,14 +8,18 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
 /**
- * 饥饿精确读数（M4-3）：挂在饥饿条之后，只补文字。
+ * 饥饿精确读数：挂在饥饿条右侧，只补文字。
  *
- * <p>图标只能表达"半格"精度，分身后 cap 很小时（8 份 → cap=2）半格 = 1 点，
- * 所以额外把绝对量与份数写在旁边。没有会话时什么都不画。
+ * <p><b>1.8.0 起只在调试 HUD 打开时画</b>——用户验收后明确「现在的显示没问题了」，
+ * 这块文字属于排查用的精确数据（图标只能到"半格"精度，cap 很小时需要真值），
+ * 不该常驻在玩法视野里。默认关，需要时 {@code /multibodydebug} 或面板按钮打开。
  */
 public final class HungerReadoutElement implements HudElement {
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, DeltaTracker deltaTracker) {
+        if (!MultibodyClient.debugHudOn()) {
+            return;
+        }
         MultibodyNetworking.BodyView self = MultibodyClient.self();
         if (self == null || self.reviving()) {
             return;

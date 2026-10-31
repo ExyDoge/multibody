@@ -17,6 +17,10 @@ import net.minecraft.network.chat.Component;
  *
  * <p><b>压暗交给原版</b>：外层 {@code extractRenderStateWithTooltipAndSubtitles} 已经调过
  * {@code extractBackground}（字节码实证），这里再调一次会 "Can only blur once per frame" 直接崩。
+ *
+ * <p><b>1.8.0</b>：第二排按钮放三个**开关**（死亡路线 / 受伤救场 / 调试 HUD）。
+ * 用户定版「加快捷操作的话加载面板里最方便」——所以常用切换一律做成面板按钮，
+ * 按钮文案自带当前值（"死亡路线：复活"），点一下就翻，不必记命令。
  */
 public final class PanelScreen extends Screen {
     private static final int PANEL_W = 320;
@@ -33,8 +37,11 @@ public final class PanelScreen extends Screen {
     private static final int COLOR_BAR_BG = 0xFF303036;
 
     private Button enableButton;
-    private Button disableButton;
     private Button switchButton;
+    private Button disableButton;
+    private Button reviveButton;
+    private Button pullButton;
+    private Button debugButton;
     private Button closeButton;
 
     PanelScreen() {
@@ -46,9 +53,12 @@ public final class PanelScreen extends Screen {
         MultibodyNetworking.StatePayload s = MultibodyClient.state();
         boolean active = s != null && s.active();
         int bodyRows = active ? s.bodies().size() : 0;
-        // 标题(16) + 内容(空态 32 / 有会话 25 + 行数) + 底部两个按钮区
+        // 标题(16) + 内容(空态 32 / 有会话 25 + 行数) + 调试附加行 + 底部按钮区
         int contentH = active ? 25 + bodyRows * ROW_H : 32;
-        int ph = PAD + 16 + contentH + 8 + BTN_H * 2 + 8 + PAD;
+        if (active && MultibodyClient.debugHudOn() && s.debug() != null) {
+            contentH += ROW_H * 2; // 启用前基值 + 理论 1/n
+        }
+        int ph = PAD + 16 + contentH + 8 + BTN_H * 3 + 12 + PAD;
         int pw = Math.min(PANEL_W, Math.max(200, this.width - 40));
         int left = (this.width - pw) / 2;
         int top = Math.max(8, (this.height - ph) / 2);
@@ -63,14 +73,22 @@ public final class PanelScreen extends Screen {
             b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_SWITCH, 0)).build());
         disableButton = addRenderableWidget(Button.builder(Component.literal("关闭会话"),
             b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_DISABLE, 0)).build());
+        // 第二排：三个开关。开关本身不需要会话（无会话时改的是"下次 enable 的默认值"），
+        // 所以永远可点——只有调试 HUD 是纯客户端本地状态。
+        reviveButton = addRenderableWidget(Button.builder(Component.literal("死亡路线"),
+            b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_TOGGLE_REVIVE, 0)).build());
+        pullButton = addRenderableWidget(Button.builder(Component.literal("受伤救场"),
+            b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_TOGGLE_DAMAGE_PULL, 0)).build());
+        debugButton = addRenderableWidget(Button.builder(Component.literal("调试 HUD"),
+            b -> { MultibodyClient.toggleDebugHud(); onState(); }).build());
         closeButton = addRenderableWidget(Button.builder(Component.literal("关闭面板"), b -> onClose()).build());
         layoutWidgets();
         onState();
     }
 
     /**
-     * 按当前几何摆好四个按钮。
-     * ⚠ 必须能被 {@link #onState()} 再调一次：`init()` 跑的时候状态快照往往还没到
+     * 按当前几何摆好按钮。
+     * ⚠ 必须能被 {@link #onState()} 再调一次：{@code init()} 跑的时候状态快照往往还没到
      * （空态卡片矮），等状态到货卡片变高，按钮若停在旧位置就会飘到卡片外面。
      */
     private void layoutWidgets() {
@@ -79,12 +97,19 @@ public final class PanelScreen extends Screen {
         int inner = pw - PAD * 2;
         int gap = 4;
         int bw = (inner - gap * 2) / 3;
-        int by = top + ph - PAD - BTN_H * 2 - 6;
+        int row1 = top + ph - PAD - BTN_H * 3 - 12;
+        int row2 = row1 + BTN_H + 6;
+        int row3 = row2 + BTN_H + 6;
 
-        place(enableButton, left + PAD, by, bw);
-        place(switchButton, left + PAD + (bw + gap), by, bw);
-        place(disableButton, left + PAD + (bw + gap) * 2, by, bw);
-        place(closeButton, left + PAD + (inner - 100) / 2, by + BTN_H + 6, 100);
+        place(enableButton, left + PAD, row1, bw);
+        place(switchButton, left + PAD + (bw + gap), row1, bw);
+        place(disableButton, left + PAD + (bw + gap) * 2, row1, bw);
+
+        place(reviveButton, left + PAD, row2, bw);
+        place(pullButton, left + PAD + (bw + gap), row2, bw);
+        place(debugButton, left + PAD + (bw + gap) * 2, row2, bw);
+
+        place(closeButton, left + PAD + (inner - 100) / 2, row3, 100);
     }
 
     private static void place(net.minecraft.client.gui.components.AbstractWidget w, int x, int y, int width) {
@@ -110,7 +135,19 @@ public final class PanelScreen extends Screen {
         if (enableButton != null) {
             enableButton.setMessage(Component.literal(active ? "改份数…" : "开启多身…"));
         }
-        // 状态到货 / 份数变化 → 卡片高度变了，按钮要跟着重新摆
+        // 开关按钮的文案就是当前值——面板上不用再找状态行
+        boolean revive = s == null || s.revive();
+        boolean pull = s == null || s.damagePull();
+        if (reviveButton != null) {
+            reviveButton.setMessage(Component.literal("死亡：" + (revive ? "复活" : "阵亡")));
+        }
+        if (pullButton != null) {
+            pullButton.setMessage(Component.literal("救场：" + (pull ? "开" : "关")));
+        }
+        if (debugButton != null) {
+            debugButton.setMessage(Component.literal("调试HUD：" + (MultibodyClient.debugHudOn() ? "开" : "关")));
+        }
+        // 状态到货 / 份数变化 / 调试开关变化 → 卡片高度变了，按钮要跟着重新摆
         if (this.minecraft != null) {
             layoutWidgets();
         }
@@ -121,7 +158,6 @@ public final class PanelScreen extends Screen {
         // 压暗由外层 extractRenderStateWithTooltipAndSubtitles 负责，这里不要再调 extractBackground
         int[] geo = geometry();
         int left = geo[0], top = geo[1], pw = geo[2], ph = geo[3];
-        int inner = pw - PAD * 2;
         int cx = left + pw / 2;
 
         g.fill(left, top, left + pw, top + ph, COLOR_BG);
@@ -150,7 +186,8 @@ public final class PanelScreen extends Screen {
                 s.damagePull() ? "开" : "关", s.randomOrder() ? "随机" : "轮转"),
             left + PAD, y, COLOR_TEXT);
         y += 11;
-        g.text(this.font, String.format("周期 %s · %d 秒后切换", s.interval(), s.secondsUntilSwitch()),
+        g.text(this.font, String.format("周期 %s · %d 秒后切换",
+                s.interval(), s.secondsUntilSwitch()),
             left + PAD, y, COLOR_DIM);
         y += 14;
 
@@ -170,6 +207,21 @@ public final class PanelScreen extends Screen {
                         v.health(), v.maxHealth(), v.food(), v.foodCap()),
                     Math.min(numX, left + pw - PAD - 96), y, COLOR_DIM);
             }
+            y += ROW_H;
+        }
+
+        // 调试模式：把均分前后的关键数字摊在面板上（不开调试 HUD 时不占地方）
+        MultibodyNetworking.SessionDebug d = s.debug();
+        if (MultibodyClient.debugHudOn() && d != null) {
+            int n = Math.max(1, s.bodies().size());
+            g.text(this.font, String.format("启用前 生命%.2f 速度%.4f 方块%.2f 实体%.2f",
+                    d.preMaxHealth(), d.preSpeed(), d.preBlockReach(), d.preEntityReach()),
+                left + PAD, y, COLOR_DIM);
+            y += ROW_H;
+            g.text(this.font, String.format("理论 1/%d 生命%.3f 速度%.5f 方块%.3f 实体%.3f",
+                    n, d.preMaxHealth() / n, d.preSpeed() / n,
+                    d.preBlockReach() / n, d.preEntityReach() / n),
+                left + PAD, y, COLOR_DIM);
             y += ROW_H;
         }
 

@@ -2,6 +2,7 @@ package dev.lx.multibody.net;
 
 import dev.lx.multibody.Multibody;
 import dev.lx.multibody.fake.FakePlayerManager;
+import dev.lx.multibody.session.MultibodyCapacity;
 import dev.lx.multibody.session.MultibodyHunger;
 import dev.lx.multibody.session.MultibodySession;
 import dev.lx.multibody.session.MultibodySessions;
@@ -10,6 +11,8 @@ import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -52,12 +55,40 @@ public final class MultibodyServerNet {
                     .performPrefixedCommand(player.createCommandSourceStack(), "multibody enable " + payload.arg());
                 case MultibodyNetworking.ActionPayload.ACTION_DISABLE -> server.getCommands()
                     .performPrefixedCommand(player.createCommandSourceStack(), "multibody disable");
+                // 两个开关同样转命令：命令是语义唯一出处，面板只是它的按钮
+                case MultibodyNetworking.ActionPayload.ACTION_TOGGLE_REVIVE -> {
+                    boolean next = !isReviveOn(player, server);
+                    server.getCommands().performPrefixedCommand(player.createCommandSourceStack(),
+                        "multibody revive " + (next ? "on" : "off"));
+                }
+                case MultibodyNetworking.ActionPayload.ACTION_TOGGLE_DAMAGE_PULL -> {
+                    boolean next = !isDamagePullOn(player, server);
+                    server.getCommands().performPrefixedCommand(player.createCommandSourceStack(),
+                        "multibody damagepull " + (next ? "on" : "off"));
+                }
                 default -> { /* REFRESH 与未知动作：只回推状态 */ }
             }
         } catch (Throwable t) {
             Multibody.LOGGER.error("[multibody] panel action {} failed", payload.action(), t);
         }
         push(player);
+    }
+
+    /** 当前生效的死亡路线（有会话读会话，无会话读存档/默认值） */
+    private static boolean isReviveOn(ServerPlayer player, MinecraftServer server) {
+        MultibodySession session = MultibodySessions.get(player.getUUID());
+        return session != null
+            ? session.revive()
+            : dev.lx.multibody.session.MultibodySettings.loadReviveOrDefault(
+                server, player.getUUID(), dev.lx.multibody.MultibodyConfig.get().reviveDefault());
+    }
+
+    private static boolean isDamagePullOn(ServerPlayer player, MinecraftServer server) {
+        MultibodySession session = MultibodySessions.get(player.getUUID());
+        return session != null
+            ? session.damagePull()
+            : dev.lx.multibody.session.MultibodySettings.loadDamagePullOrDefault(
+                server, player.getUUID(), dev.lx.multibody.MultibodyConfig.get().damagePull());
     }
 
     /**
@@ -84,29 +115,48 @@ public final class MultibodyServerNet {
         LAST.remove(player);
     }
 
+    private static float attrOf(ServerPlayer body, net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> a) {
+        AttributeInstance inst = body.getAttribute(a);
+        return inst == null ? 0f : (float) inst.getBaseValue();
+    }
+
     private static MultibodyNetworking.StatePayload build(ServerPlayer player) {
         var cfg = dev.lx.multibody.MultibodyConfig.get();
         MultibodySession session = MultibodySessions.get(player.getUUID());
         if (session == null) {
             return new MultibodyNetworking.StatePayload(false, cfg.reviveDefault(), cfg.damagePull(),
-                cfg.randomOrder(), "-", 0, List.of());
+                cfg.randomOrder(), "-", 0, null, List.of());
         }
         List<MultibodyNetworking.BodyView> views = new ArrayList<>();
         // 第 0 项 = 你自己（主视角那具），名字用玩家本名
         views.add(new MultibodyNetworking.BodyView(0, player.getGameProfile().name(),
             player.getHealth(), player.getMaxHealth(),
-            player.getFoodData().getFoodLevel(), MultibodyHunger.capOf(player), false));
+            player.getFoodData().getFoodLevel(), MultibodyHunger.capOf(player),
+            attrOf(player, Attributes.MOVEMENT_SPEED),
+            attrOf(player, Attributes.BLOCK_INTERACTION_RANGE),
+            attrOf(player, Attributes.ENTITY_INTERACTION_RANGE),
+            (float) MultibodyCapacity.capOf(player), false));
         for (FakePlayerManager.FakeEntry e : session.fakes()) {
             ServerPlayer fake = e.player();
             views.add(new MultibodyNetworking.BodyView(e.slot(), fake.getGameProfile().name(),
                 fake.getHealth(), fake.getMaxHealth(),
-                fake.getFoodData().getFoodLevel(), MultibodyHunger.capOf(fake), false));
+                fake.getFoodData().getFoodLevel(), MultibodyHunger.capOf(fake),
+                attrOf(fake, Attributes.MOVEMENT_SPEED),
+                attrOf(fake, Attributes.BLOCK_INTERACTION_RANGE),
+                attrOf(fake, Attributes.ENTITY_INTERACTION_RANGE),
+                (float) MultibodyCapacity.capOf(fake), false));
         }
         for (RevivingBody rb : session.revivings()) {
             views.add(new MultibodyNetworking.BodyView(rb.slot(), rb.name(),
-                0f, (float) rb.maxHealth(), 0, rb.hungerCap(), true));
+                0f, (float) rb.maxHealth(), 0, rb.hungerCap(),
+                (float) rb.speed(), (float) rb.blockReach(), (float) rb.entityReach(),
+                (float) rb.capacity(), true));
         }
+        MultibodyNetworking.SessionDebug debug = new MultibodyNetworking.SessionDebug(
+            session.cursor(), session.ticksUntilSwitch(),
+            (float) session.preMaxHealth(), (float) session.preSpeed(),
+            (float) session.preBlockReach(), (float) session.preEntityReach());
         return new MultibodyNetworking.StatePayload(true, session.revive(), session.damagePull(),
-            cfg.randomOrder(), session.mode().describe(), session.secondsUntilSwitch(), views);
+            cfg.randomOrder(), session.mode().describe(), session.secondsUntilSwitch(), debug, views);
     }
 }

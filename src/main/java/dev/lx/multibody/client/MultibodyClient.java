@@ -1,5 +1,7 @@
 package dev.lx.multibody.client;
 
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.lx.multibody.Multibody;
 import dev.lx.multibody.net.MultibodyNetworking;
@@ -8,21 +10,30 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 /**
- * 客户端 companion（M4）：**控制面板**，不是 HUD。
+ * 客户端 companion（M4）：**控制面板** + **调试 HUD**。
  *
- * <p>触发方式两条，等价：快捷键（默认 M，可在按键设置里改）与客户端命令 `/multibodypanel`。
- * 面板只做「看 + 点」：显示各身体的血/饥饿/份数/倒计时，按钮发动作回服务端。
- * 服务端不主动推送——打开时请求一次、每次动作后服务端回推一次、面板每秒轮询一次。
+ * <p>触发方式两条，等价：快捷键（默认 M，可在按键设置里改）与客户端命令 {@code /multibodypanel}。
+ * 面板只做「看 + 点」：显示各身体的血/饥饿/属性/份数/倒计时，按钮发动作回服务端。
+ * 服务端每 tick 构造快照、内容变化才发，所以面板与 HUD 都跟手。
  *
- * <p>⚠ 本类只能由 client entrypoint 加载（fabric.mod.json 的 `client` 项）。
+ * <p>调试 HUD（1.8.0）默认**关**：它给的是精确量（属性基值、饥饿上限、容量、游标、
+ * 启用前基值），属于排查工具，不是玩法 HUD。开关在面板里，或 {@code /multibodydebug}。
+ *
+ * <p>⚠ 本类只能由 client entrypoint 加载（fabric.mod.json 的 {@code client} 项）。
  * 专用服务端没有这些类，混进通用侧会在类加载期炸。
  */
 public final class MultibodyClient implements ClientModInitializer {
@@ -32,8 +43,14 @@ public final class MultibodyClient implements ClientModInitializer {
 
     private static KeyMapping openPanelKey;
 
+    /** 调试 HUD 开关（客户端本地，存 config/multibody-client.json，重启保持） */
+    private static boolean debugHud = false;
+    private static final Gson GSON = new Gson();
+
     @Override
     public void onInitializeClient() {
+        loadClientConfig();
+
         openPanelKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
             "key.multibody.panel", InputConstants.Type.KEYBOARD, InputConstants.KEY_M, KeyMapping.Category.MISC));
 
@@ -44,6 +61,9 @@ public final class MultibodyClient implements ClientModInitializer {
                     panel.onState();
                 }
             }));
+
+        // 断线清空快照：否则退回主菜单后 HUD 还挂着上一局的数字
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> state = null);
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openPanelKey.consumeClick()) {
@@ -57,23 +77,29 @@ public final class MultibodyClient implements ClientModInitializer {
         });
 
         // 命令入口：快捷键被别的 mod 占了也能开
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) ->
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> {
             dispatcher.register(ClientCommands.literal("multibodypanel").executes(ctx -> {
                 openPanel(Minecraft.getInstance());
                 return 1;
-            })));
+            }));
+            dispatcher.register(ClientCommands.literal("multibodydebug").executes(ctx -> {
+                toggleDebugHud();
+                return 1;
+            }));
+        });
 
-        // 饥饿读数（M4-3）：分身后每具身体的饥饿上限只有 20/n，原版鸡腿画的是**百分比**
+        // 饥饿条（M4-3）：分身后每具身体的饥饿上限只有 20/n，原版鸡腿画的是**百分比**
         // （同步值 = 绝对量/cap×20），份数一多看着掉得飞快、也读不出自己这一份还剩多少。
-        // 这里**不动原版条**（图标/抖动/闪烁都留给原版），只在它右边补一行绝对读数 + 份数。
-        // ⚠ 别用 replaceElement——那会把原版图标整个换掉，我画的只有文字。
-        // ① 图标换成"按绝对饥饿画"（cap 小的时候一眼看出份小）
+        // 这里按**绝对饥饿**画图标（cap 小的时候一眼看出份小），cap≥20 时转发给原版元素。
         HudElementRegistry.replaceElement(VanillaHudElements.FOOD_BAR, HungerBarElement::new);
-        // ② 右边补一行精确读数（绝对量 + 份数）——图标只能到"半格"精度
+        // 精确读数（"饥饿 3/2" 那种文字）只在调试 HUD 打开时才画——它是排查数据，不是玩法信息
         HudElementRegistry.attachElementAfter(VanillaHudElements.FOOD_BAR, id("hunger_readout"),
             new HungerReadoutElement());
+        // 调试 HUD：左上角一块精确数据，默认关
+        HudElementRegistry.attachElementAfter(VanillaHudElements.MISC_OVERLAYS, id("debug_hud"),
+            new DebugHudElement());
 
-        Multibody.LOGGER.info("[multibody] client initialized");
+        Multibody.LOGGER.info("[multibody] client initialized (debugHud={})", debugHud);
     }
 
     static void openPanel(Minecraft client) {
@@ -114,6 +140,22 @@ public final class MultibodyClient implements ClientModInitializer {
         return Identifier.fromNamespaceAndPath("multibody", path);
     }
 
+    // —— 调试 HUD 开关 ——
+
+    static boolean debugHudOn() {
+        return debugHud;
+    }
+
+    static void toggleDebugHud() {
+        debugHud = !debugHud;
+        saveClientConfig();
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null) {
+            mc.player.sendOverlayMessage(net.minecraft.network.chat.Component.literal(
+                "multibody 调试 HUD：" + (debugHud ? "开" : "关")));
+        }
+    }
+
     /** 「N 份」标签（饥饿上限换算回份数，用于 HUD 提示） */
     static String partsLabel() {
         MultibodyNetworking.StatePayload s = state;
@@ -124,5 +166,36 @@ public final class MultibodyClient implements ClientModInitializer {
     static MultibodyNetworking.BodyView self() {
         MultibodyNetworking.StatePayload s = state;
         return s != null && s.active() && !s.bodies().isEmpty() ? s.bodies().get(0) : null;
+    }
+
+    private static Path clientConfigFile() {
+        return FabricLoader.getInstance().getConfigDir().resolve("multibody-client.json");
+    }
+
+    private static void loadClientConfig() {
+        try {
+            Path file = clientConfigFile();
+            if (!Files.exists(file)) {
+                return;
+            }
+            JsonObject root = GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), JsonObject.class);
+            if (root != null && root.has("debug_hud")) {
+                debugHud = root.get("debug_hud").getAsBoolean();
+            }
+        } catch (Exception ex) {
+            Multibody.LOGGER.warn("[multibody] client config load failed, using defaults", ex);
+        }
+    }
+
+    private static void saveClientConfig() {
+        try {
+            JsonObject root = new JsonObject();
+            root.addProperty("debug_hud", debugHud);
+            Path file = clientConfigFile();
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, GSON.toJson(root), StandardCharsets.UTF_8);
+        } catch (Exception ex) {
+            Multibody.LOGGER.warn("[multibody] client config save failed", ex);
+        }
     }
 }
