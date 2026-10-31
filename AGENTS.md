@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.7.1+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.7.2+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,13 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-10-31（1.7.2，面板排版重写）**：用户截图显示按钮只剩「开启多」「切到下」——不是 GUI scale
+  没适配，是**按钮宽度写死 96px 而中文文案更长**，原版按钮只裁不换行。重写：
+  卡片固定 320 逻辑像素（随窗口收窄）→ 内宽 → 三等分按钮；名字超宽用 `font.width` 截断加省略号；
+  概要拆两行；面板高度按身体行数算；压暗改用原版 `extractBackground(...)`（不再自绘满屏黑）。
+  **判准**：客户端排版一律从 `font.width` / 容器宽度反推，不写死像素常量——GUI scale 改的是
+  逻辑分辨率，我们拿到的 width/height 已缩放，写死常量在任何 scale 下都会错。
 
 - **2026-10-31（1.7.1，1.7.0 首测启动崩）**：payload 的 `Type` 用
   `CustomPacketPayload.createType("multibody:state")` 建——那个方法收的是 **path**，
