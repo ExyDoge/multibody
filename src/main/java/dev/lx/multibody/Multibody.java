@@ -32,15 +32,13 @@ public class Multibody implements ModInitializer {
         // 客户端 companion 的 payload 注册 + 动作接收（原版客户端 canSend=false，静默跳过）
         MultibodyServerNet.register();
         ServerTickEvents.END_SERVER_TICK.register(FakePlayerManager::tick);
-        // 每 5 tick（0.25s）给**所有**玩家推一次状态：HUD 饥饿读数靠它刷新，
-        // 1 秒一次会有肉眼可见的迟滞（用户实测：吃东西后数字要等一下才跳）。
+        // **每 tick** 给所有玩家推一次状态：HUD 饥饿读数靠它刷新。
+        // 原版血/饥饿同步本身就是每 tick 发的（ClientboundSetHealthPacket），几十字节的包
+        // 单机/小服完全可以忽略；每秒一次会有肉眼可见的迟滞（用户实测吃东西后数字不跟手）。
         // ⚠ 不能只推「有会话的玩家」：reset / disable 之后会话没了，客户端会永远停在
         //   上一份快照上（1.7.5 实测：reset 回原版值后 HUD 仍显示旧的「饥饿 3/3」）。
         //   原版客户端 canSend=false 自动跳过，所以常态只是一次空检查；包很小（几十字节）。
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            if (server.getTickCount() % 5 != 0) {
-                return;
-            }
             for (ServerPlayer online : server.getPlayerList().getPlayers()) {
                 MultibodyServerNet.push(online);
             }
@@ -64,6 +62,7 @@ public class Multibody implements ModInitializer {
         //   跨线程改服务端状态会与关服的清扫并发抢同一个 .dat（1.1.3 实测刷 FileAlreadyExists）→ 切回主线程。
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             java.util.UUID owner = handler.player.getUUID();
+            MultibodyServerNet.forget(owner); // 清推送缓存，防 UUID 复用时误判"没变化"
             server.execute(() -> MultibodySessions.onOwnerDisconnect(owner, server));
         });
         // owner 进世界：若有挂起的会话就重建假人续上（同样切主线程，等 placeNewPlayer 收尾）

@@ -10,18 +10,20 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.effect.MobEffects;
 
 /**
- * 原版饥饿条的替代品（M4-3，1.7.6 起是**真替换**）。
+ * 原版饥饿条的替代品（M4-3，1.7.8 起照原版**分层绘制**）。
  *
  * <p><b>为什么必须换</b>：服务端把饥饿同步成**比例**（绝对量 / cap × 20），原版鸡腿就按
  * 「x/20」画。分身后每具身体 cap 只有 20/n，于是 cap=2 时**一根鸡腿 = 0.1 点真实饥饿**，
  * 掉得飞快、也读不出自己这一份还剩多少。
  *
- * <p><b>换成什么</b>：图标数量改按**绝对饥饿**画（1 个鸡腿 = 2 点真实饥饿，与原版同一刻度），
- * 于是 cap=2 的身体看上去就是"短短两格"——一眼就知道自己这份很小。
- * 无会话 / cap≥20 时**完全交还原版**（连抖动、饥饿效果贴图都是原版行为）。
+ * <p><b>分层（关键）</b>：原版 `Hud.extractFood` 是**先画空图标打底、再在上面盖彩色图标**——
+ * 那层"描边/黑框"就是底图，缺了它整条看着发飘。所以这里也照做：
+ * 每格先 `food_empty`，再按饥饿值盖 `food_full` / `food_half`。
  *
- * <p>贴图直接复用原版的 `minecraft:hud/food_full|food_half|food_empty`（以及 Hunger 效果版），
- * 坐标也照抄原版：x 从 `width/2 + 91` 起、每格 8px 往左、y = `height - 39`、每格 9×9。
+ * <p><b>格数</b>：`ceil(cap / 2)`，最多 10。原版的 10 格是**绑定 cap=20** 的常量；
+ * cap 变小后多画出来的空格是"根本不存在的容量"，会让人误以为饥饿见底（1.7.6 实测）。
+ *
+ * <p>坐标照抄原版：x 从 `guiWidth/2 + 91` 起、每格往左 8px、每格 9×9、y = `guiHeight - 39`。
  */
 public final class HungerBarElement implements HudElement {
     private static final Identifier FOOD_FULL = Identifier.withDefaultNamespace("hud/food_full");
@@ -56,27 +58,21 @@ public final class HungerBarElement implements HudElement {
 
         int right = g.guiWidth() / 2 + 91;
         int y = g.guiHeight() - 39;
-        int food = self.food(); // **绝对值**，不是缩放值
+        int food = self.food();                        // **绝对值**，不是缩放值
         int cap = Math.min(20, self.foodCap());
-
-        // ★ 图标个数 = ceil(cap / 2)，不是恒 10。
-        //   1.7.6 的首版画满 10 格，于是 cap=4 的身体显示成「2 格满 + 8 格空」，
-        //   看起来像只剩 20% 饥饿（用户实测截图）。**空图标应该只表示 cap 内没吃饱的部分**，
-        //   超出 cap 的容量根本不存在，不该画出来。
-        int icons = Math.min(10, (cap + 1) / 2);
+        int icons = Math.min(10, (cap + 1) / 2);       // ceil(cap/2)：不画不存在的容量
 
         for (int i = 0; i < icons; i++) {
             int x = right - i * 8 - 9;
-            int points = i * 2 + 1; // 该图标"前半"对应的饥饿点
-            Identifier sprite;
+            // ① 打底：空图标（那层"描边"）
+            g.blitSprite(RenderPipelines.GUI_TEXTURED, empty, x, y, 9, 9);
+            // ② 覆盖：该格前半对应的饥饿点
+            int points = i * 2 + 1;
             if (points < food) {
-                sprite = full;
+                g.blitSprite(RenderPipelines.GUI_TEXTURED, full, x, y, 9, 9);
             } else if (points == food) {
-                sprite = half;
-            } else {
-                sprite = empty;
+                g.blitSprite(RenderPipelines.GUI_TEXTURED, half, x, y, 9, 9);
             }
-            g.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, x, y, 9, 9);
         }
     }
 }

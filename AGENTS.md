@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.7.7+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.7.8+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,14 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.7.8，饥饿条补回描边 + 每 tick 推送带去重）**：
+  ①原版 `extractFood` 是**先画 `food_empty` 打底、再盖彩色图标**（字节码实证），
+  1.7.7 只画了彩色层 → 丢了描边。修 = 照抄分层顺序：每格先 empty 再 full/half。
+  **判准：照抄原版渲染 = 照抄它的分层顺序，不只是坐标与贴图。**
+  ②推送改**每 tick**，但配**内容去重**（record `equals` 比较整份快照，相同就不发）——
+  空闲零流量、动起来才发。缓存要在 DISCONNECT 时 `forget(uuid)`，否则 UUID 复用会漏第一包。
+  ③用户"饥饿不消耗"是错觉：**饱和度先于 foodLevel 消耗**，Hunger 效果只给 10 秒时还没轮到掉 foodLevel。
 
 - **2026-11-01（1.7.7，饥饿条画满 10 格 + HUD 迟滞）**：1.7.6 照抄原版**画满 10 格**，
   于是 cap=4 的身体显示「2 格满 + 8 格空」，看着像只剩 20%。修 = **图标个数 = ceil(cap/2)**。

@@ -60,12 +60,28 @@ public final class MultibodyServerNet {
         push(player);
     }
 
+    /**
+     * 上次推给每个玩家的快照。每 tick 都会调 {@link #push}，但只有**内容变化**时才真的发包
+     * （record 的 equals 覆盖了 bodies 列表）——空闲时几乎零流量，动起来才发。
+     */
+    private static final java.util.Map<java.util.UUID, MultibodyNetworking.StatePayload> LAST =
+        new java.util.HashMap<>();
+
     /** 把当前会话状态推给该玩家（没有会话也推一份 active=false，面板据此显示"未启用"） */
     public static void push(ServerPlayer player) {
         if (!ServerPlayNetworking.canSend(player, MultibodyNetworking.StatePayload.TYPE)) {
             return; // 原版客户端 / 尚未握手：静默跳过
         }
-        ServerPlayNetworking.send(player, build(player));
+        MultibodyNetworking.StatePayload payload = build(player);
+        if (payload.equals(LAST.put(player.getUUID(), payload))) {
+            return; // 与上次完全相同：不重复发
+        }
+        ServerPlayNetworking.send(player, payload);
+    }
+
+    /** 玩家离开：清掉他的缓存，避免 UUID 复用时误判"没变化" */
+    public static void forget(java.util.UUID player) {
+        LAST.remove(player);
     }
 
     private static MultibodyNetworking.StatePayload build(ServerPlayer player) {
