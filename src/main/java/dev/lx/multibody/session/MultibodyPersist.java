@@ -83,6 +83,14 @@ public final class MultibodyPersist {
         // movement_speed 的 base **强制改回 abilities.walkingSpeed**（Player.java:633），
         // 于是 .dat 里存的速度回到存档也没用——这是 1.1.5 实测「速度被打回原版默认」的根因。
         putCaps(o, "self", session.self());
+        // 属性池的启用前基值（mergeBack 的封顶依据）：各身体的当前值随 .dat 走，这份只有会话知道
+        JsonObject splitBases = new JsonObject();
+        for (var entry : session.preSplitBases().entrySet()) {
+            splitBases.addProperty(entry.getKey(), entry.getValue());
+        }
+        if (!splitBases.isEmpty()) {
+            o.add("splitBases", splitBases);
+        }
         JsonArray arr = new JsonArray();
         for (FakePlayerManager.FakeEntry e : bodies) {
             JsonObject b = new JsonObject();
@@ -152,10 +160,21 @@ public final class MultibodyPersist {
             return false;
         }
         SwitchMode mode = new SwitchMode(o.get("modeMin").getAsInt(), o.get("modeMax").getAsInt());
+        java.util.Map<String, Double> splitBases = new java.util.LinkedHashMap<>();
+        JsonElement sb = o.get("splitBases");
+        if (sb != null && sb.isJsonObject()) {
+            for (var entry : sb.getAsJsonObject().entrySet()) {
+                try {
+                    splitBases.put(entry.getKey(), entry.getValue().getAsDouble());
+                } catch (Exception ignored) {
+                    Multibody.LOGGER.warn("[multibody] restore: bad splitBases entry {}", entry.getKey());
+                }
+            }
+        }
         MultibodySession session = MultibodySession.restored(owner, fakes, mode,
             o.get("preMaxHealth").getAsDouble(), o.get("preSpeed").getAsDouble(),
             o.get("preBlockReach").getAsDouble(), o.get("preEntityReach").getAsDouble(),
-            o.get("cursor").getAsInt(), o.get("ticks").getAsInt());
+            o.get("cursor").getAsInt(), o.get("ticks").getAsInt(), splitBases);
         // 会话级开关不在快照里（settings 已经存了）——恢复时必须读回来，
         // 否则 session 用默认值，下一次挂起就把玩家选的 off 覆盖掉。
         // 从未改过的项落到 config 的出厂默认（1.3.0 的教训：读漏字段会静默覆盖玩家选择）。

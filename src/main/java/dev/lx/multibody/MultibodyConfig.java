@@ -2,6 +2,8 @@ package dev.lx.multibody;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import net.fabricmc.loader.api.FabricLoader;
 
@@ -37,6 +39,17 @@ public final class MultibodyConfig {
     private double floorSpeed = 0.03;
     private double floorBlockReach = 1.5;
     private double floorEntityReach = 1.0;
+    // —— 边界开关（待办 8）——
+    /** 闲置分身是否照常消耗饥饿（false = 不饿，始终保持满饥饿） */
+    private boolean idleHunger = true;
+    /** 假人是否留在 tab 列表（false = 从 tab 摘除；皮肤需要 PlayerInfo，摘了只剩默认皮肤） */
+    private boolean showInTab = true;
+    /** 假人失眠是否照常累积并招幻翼（false = 每次检查把失眠清零） */
+    private boolean warnPhantom = true;
+    /** 主人睡觉时「假人视作已睡」：跳过夜晚直接天亮（无分身时仍走原版） */
+    private boolean sleepSkipNight = true;
+    /** 可选属性池（DESIGN §3）：额外参与均分的属性名，空 = 只分四项基础属性 */
+    private final java.util.List<String> splitAttributes = new java.util.ArrayList<>();
 
     private static MultibodyConfig INSTANCE = null;
 
@@ -89,8 +102,9 @@ public final class MultibodyConfig {
         } catch (Exception ex) {
             Multibody.LOGGER.warn("[multibody] config write failed", ex);
         }
-        Multibody.LOGGER.info("[multibody] config: interval={}s warn={}s damagePull={} suppress={}s revive={} essenceDespawn={}s randomOrder={}",
-            defaultIntervalSec, warnSeconds, damagePull, damagePullSuppressSec, reviveDefault, essenceDespawnSec, randomOrder);
+        Multibody.LOGGER.info("[multibody] config: interval={}s warn={}s damagePull={} suppress={}s revive={} essenceDespawn={}s randomOrder={} idleHunger={} showInTab={} warnPhantom={} sleepSkipNight={} splitAttributes={}",
+            defaultIntervalSec, warnSeconds, damagePull, damagePullSuppressSec, reviveDefault, essenceDespawnSec, randomOrder,
+            idleHunger, showInTab, warnPhantom, sleepSkipNight, splitAttributes);
     }
 
     /** 从文件解析（缺键/坏键回默认并 warn；错位进 attribute_floors 的顶层键迁移出去） */
@@ -102,6 +116,24 @@ public final class MultibodyConfig {
         reviveDefault = readBool(root, "revive_default", reviveDefault);
         essenceDespawnSec = readInt(root, "essence_despawn_sec", essenceDespawnSec, 0, 3600);
         randomOrder = readBool(root, "random_order", randomOrder);
+        idleHunger = readBool(root, "idle_hunger", idleHunger);
+        showInTab = readBool(root, "show_in_tab", showInTab);
+        warnPhantom = readBool(root, "warn_phantom", warnPhantom);
+        sleepSkipNight = readBool(root, "sleep_skip_night", sleepSkipNight);
+        splitAttributes.clear();
+        JsonElement split = root.get("split_attributes");
+        if (split != null && split.isJsonArray()) {
+            for (JsonElement el : split.getAsJsonArray()) {
+                try {
+                    String name = el.getAsString().trim();
+                    if (!name.isEmpty() && !splitAttributes.contains(name)) {
+                        splitAttributes.add(name);
+                    }
+                } catch (Exception e) {
+                    Multibody.LOGGER.warn("[multibody] split_attributes 里有非字符串项，已忽略");
+                }
+            }
+        }
         JsonObject floors = root.getAsJsonObject("attribute_floors");
         if (floors != null) {
             floorMaxHealth = readDouble(floors, "max_health", floorMaxHealth, 0.5, 20.0);
@@ -125,6 +157,15 @@ public final class MultibodyConfig {
         root.addProperty("revive_default", reviveDefault);
         root.addProperty("essence_despawn_sec", essenceDespawnSec);
         root.addProperty("random_order", randomOrder);
+        root.addProperty("idle_hunger", idleHunger);
+        root.addProperty("show_in_tab", showInTab);
+        root.addProperty("warn_phantom", warnPhantom);
+        root.addProperty("sleep_skip_night", sleepSkipNight);
+        JsonArray split = new JsonArray();
+        for (String name : splitAttributes) {
+            split.add(name);
+        }
+        root.add("split_attributes", split);
         JsonObject floors = new JsonObject();
         floors.addProperty("max_health", floorMaxHealth);
         floors.addProperty("speed", floorSpeed);
@@ -181,6 +222,21 @@ public final class MultibodyConfig {
 
     /** 切换顺序：true = 每次随机挑下一具（排除当前，重复即空切）；false = 固定轮转 */
     public boolean randomOrder() { return randomOrder; }
+
+    /** 闲置分身是否照常饿（false = 恒满饥饿） */
+    public boolean idleHunger() { return idleHunger; }
+
+    /** 假人是否留在 tab 列表 */
+    public boolean showInTab() { return showInTab; }
+
+    /** 假人是否照常累积失眠、招幻翼 */
+    public boolean warnPhantom() { return warnPhantom; }
+
+    /** 主人睡觉时视假人为已睡、直接跳过夜晚 */
+    public boolean sleepSkipNight() { return sleepSkipNight; }
+
+    /** 可选属性池（DESIGN §3 split_attributes）：额外参与均分的属性名 */
+    public java.util.List<String> splitAttributes() { return java.util.List.copyOf(splitAttributes); }
 
     /** 高 x 均分的保底表（DESIGN §3 attribute_floors，防软锁） */
     public double floorMaxHealth() { return floorMaxHealth; }

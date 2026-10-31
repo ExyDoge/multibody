@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.5.1+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.6.0+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -168,6 +168,24 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-10-31（1.6.0，待办 6 + 8：属性池 + 边界开关，一起做）**：
+  - **config 新增 5 键**：`split_attributes`（数组，属性 id 列表）/ `idle_hunger=true` /
+    `show_in_tab=true` / `warn_phantom=true` / `sleep_skip_night=true`。缺键合并回写照旧，
+    老 config 进世界自动长出新键。
+  - **split_attributes 属性池**（DESIGN §3）：属性 id 走 `BuiltInRegistries.ATTRIBUTE` 解析，
+    未知名字 warn 后忽略，四项基础 cap 自动排除（它们本来就在均分）。均分 = 每具 base/n，
+    **不吃 attribute_floors**（保底只对四项基础 cap 有意义）。随灵魂互换；mergeBack 求和后
+    以启用前基值封顶；启用前基值写进 `multibody-sessions.json` 的 `splitBases`。
+    `status` 显示「属性池：N 项」，`reset` 把池内属性拨回原版默认。
+  - **idle_hunger=false**：闲置分身每 tick 把饥饿补回上限（不 mixin 原版 tick，对原版零侵入）。
+  - **warn_phantom=false**：每 5s 把假人的 `Stats.TIME_SINCE_REST` 清零——幻翼生成读的就是它。
+  - **show_in_tab=false**：广播 `ClientboundPlayerInfoRemovePacket` 后**补发一次
+    `ClientboundAddEntityPacket`**（摘 PlayerInfo 时部分客户端会连玩家实体一起丢）。
+    代价：没有 PlayerInfo 就没有正版皮肤，这是取舍不是 bug。
+  - **sleep_skip_night=true**：主人睡满 1s 即把主世界 clock 拨到 `WAKE_UP_FROM_SLEEP` 并唤醒。
+    ⚠ 26.3 的 `Level.setDayTime` **已经不存在**——日夜是 `ServerClockManager` +
+    `WorldClocks.OVERWORLD` + `ClockTimeMarkers` 的标记制，改时间一律先 javap 这三个类。
 
 - **2026-10-30（1.5.1，config 缺键合并回写）**：1.5.0 首测翻车——用户**找不到 random_order 键**
   （模板只在文件不存在时写，1.4.1 生成的老文件不会长出新键），手动加还加进了
@@ -575,10 +593,11 @@ M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.4 维护修复与验收�
    （default_interval / warn_seconds / damage_pull / damage_pull_suppress_sec / revive_default /
    essence_despawn_sec / attribute_floors），SERVER_STARTING 重读；其余 5 键随各自功能实装接入
 5. ~~**§5 玩法**：random_order 随机切换顺序~~ → **1.5.0 已实现**（config 键 + 随机选槽排除当前）
-6. **§3 玩法**：split_attributes 可选属性池（攻击力/攻速/跳跃/挖掘速度/step_height/
-   安全坠落/sneak + gravity·scale 彩蛋）
+6. ~~**§3 玩法**：split_attributes 可选属性池~~ → **1.6.0 落地**（config 数组 + 随灵魂走 + 进快照）。
+   可用属性见 DESIGN §3 清单（attack_damage / attack_speed / jump_strength / block_break_speed /
+   step_height / safe_fall_distance / fall_damage_multiplier / sneaking_speed / gravity / scale）
 7. ~~**§3 机制**：attribute_floors 可配~~ → **1.4.0 已进 config**
-8. **§6/§7 边界**：idle_hunger / show_in_tab / warn_phantom / 睡觉「假人视作已睡」跳夜
+8. ~~**§6/§7 边界**：idle_hunger / show_in_tab / warn_phantom / 睡觉「假人视作已睡」跳夜~~ → **1.6.0 全部落地**
    （essence_despawn_sec 已随 1.4.0 进 config，0=永不消失）
 9. **M4 客户端**（可选）：companion（HUD 血条/倒计时/快捷键）+ 锁槽 UI（占位符变灰，
    现屏障图标替代）+ 假人 advancement 屏蔽

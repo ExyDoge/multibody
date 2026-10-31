@@ -6,6 +6,8 @@ import com.mojang.authlib.properties.Property;
 import com.mojang.authlib.properties.PropertyMap;
 import dev.lx.multibody.Multibody;
 import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
+import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerInfoRemovePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
@@ -119,6 +121,7 @@ public final class FakePlayerManager {
         // 移动校验基准对齐出生位（handler 的 firstGood/lastGood 默认 (0,0,0)，
         // 不对齐的话首个 accept 会被"moved too quickly"弹回成死循环）
         fake.connection.resetPosition();
+        applyTabVisibility(server, fake);
         Multibody.LOGGER.info("[multibody] fake spawned: slot={} uuid={} name={}", slot, fakeUuid, fakeName);
         return new FakeEntry(fake, connection, slot);
     }
@@ -198,6 +201,7 @@ public final class FakePlayerManager {
         server.getPlayerList().placeNewPlayer(connection, fake, cookie);
         fake.setGameMode(self.gameMode.getGameModeForPlayer());
         fake.connection.resetPosition();
+        applyTabVisibility(server, fake);
         // 恢复份额：cap 注册表 + 属性基值 + 满血满饥饿 + 物品/经验 + 重生点
         dev.lx.multibody.session.MultibodyHunger.set(uuid, rb.hungerCap());
         dev.lx.multibody.session.MultibodyCapacity.set(uuid, rb.capacity());
@@ -265,6 +269,7 @@ public final class FakePlayerManager {
         server.getPlayerList().placeNewPlayer(connection, fake, cookie);
         fake.setGameMode(owner.gameMode.getGameModeForPlayer());
         fake.connection.resetPosition();
+        applyTabVisibility(server, fake);
         dev.lx.multibody.session.MultibodyHunger.set(uuid, hungerCap);
         dev.lx.multibody.session.MultibodyCapacity.set(uuid, capacity);
         // ⚠ 必须在 setGameMode / load 之后再写属性基值：原版 Player.readAdditionalSaveData
@@ -311,6 +316,19 @@ public final class FakePlayerManager {
         HashMultimap<String, Property> delegate = HashMultimap.create();
         delegate.putAll("textures", ownerProfile.properties().get("textures"));
         return new PropertyMap(delegate);
+    }
+
+    /**
+     * tab 列表可见性（config show_in_tab）。默认留在 tab——客户端没有 PlayerInfo 条目就渲染不出皮肤。
+     * 关掉 = 广播 PlayerInfoRemove；但**同时补发一次实体 spawn**：部分客户端在摘 PlayerInfo 时
+     * 会把该 UUID 的玩家实体一并丢掉，补发保证身体仍然看得见（退化为默认皮肤）。
+     */
+    private static void applyTabVisibility(MinecraftServer server, ServerPlayer fake) {
+        if (dev.lx.multibody.MultibodyConfig.get().showInTab()) {
+            return;
+        }
+        server.getPlayerList().broadcastAll(new ClientboundPlayerInfoRemovePacket(List.of(fake.getUUID())));
+        server.getPlayerList().broadcastAll(new ClientboundAddEntityPacket(fake, 0, fake.blockPosition()));
     }
 
     /**
@@ -389,6 +407,30 @@ public final class FakePlayerManager {
         }
     }
 
+    /**
+     * 边界开关（config，待办 8）：
+     * ①idle_hunger=false → 闲置分身不消耗饥饿（每 tick 把饥饿补回上限；真身是自控的，不受影响）；
+     * ②warn_phantom=false → 假人不累积失眠、不招幻翼（每 5s 一次把 time_since_rest 清零，
+     *   原版幻翼生成读的就是这个统计值）。
+     */
+    private static void applyBoundarySwitches(MinecraftServer server, ServerPlayer fake) {
+        var cfg = dev.lx.multibody.MultibodyConfig.get();
+        if (!cfg.idleHunger()) {
+            int cap = dev.lx.multibody.session.MultibodyHunger.capOf(fake);
+            var food = fake.getFoodData();
+            if (food.getFoodLevel() < cap) {
+                food.setFoodLevel(cap);
+            }
+            if (food.getSaturationLevel() > cap) {
+                food.setSaturation(cap);
+            }
+        }
+        if (!cfg.warnPhantom() && server.getTickCount() % 100 == 0) {
+            fake.getStats().setValue(fake,
+                net.minecraft.stats.Stats.CUSTOM.get(net.minecraft.stats.Stats.TIME_SINCE_REST), 0);
+        }
+    }
+
     /** 每 tick：keepalive 应答 + 驱动玩家主 tick（doTick：物理 / 药水 / 饥饿 / 同步） */
     public static void tick(MinecraftServer server) {
         if (ALL.isEmpty()) {
@@ -419,6 +461,7 @@ public final class FakePlayerManager {
             // Connection.tick() 不会自动跑（mock 未注册进 ServerConnectionListener），
             // 直接驱动 handler.tick()：内部 = player.doTick() + keepConnectionAlive
             fake.connection.tick();
+            applyBoundarySwitches(server, fake);
             // 移动驱动（M2c v2）：不喂移动包——doTick 的原版物理（重力/碰撞/坠落/击退）
             // 已经完整跑过，只是被 tickPlayer 末尾的 absSnapTo(firstGood) 回滚抹掉
             // （客户端权威机制）。回滚由 mixin 按假人跳过（MixinServerGamePacketListenerImpl），

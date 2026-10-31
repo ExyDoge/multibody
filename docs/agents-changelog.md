@@ -3,6 +3,27 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
+## 2026-10-31 · 1.6.0 待办 6 + 8 一起做（split_attributes 属性池 + 四个边界开关）
+
+- **为什么**：这两件事改的是同一层「均分范围」与「假人行为边界」，拆成两轮会把 config 键、
+  session 字段、快照字段各改两遍，合并做省一轮实测（用户直接问「6 和 8 要不一起做」）。
+- **上下文影响**：
+  ①**属性池的启用前基值必须跟快照走**（`multibody-sessions.json` 的 `splitBases`）。
+  四项基础 cap 早就有 `preMaxHealth/preSpeed/...`，属性池是同一性质的东西——
+  少了它，「挂起 → 恢复 → disable」的合并就没有封顶依据，属性会越合越多。
+  凡新增「参与均分的资源」，都要同时问三句：存在哪、怎么随灵魂走、快照里有没有。
+  ②属性池里的属性**不吃 `attribute_floors`**：保底表只有四项基础 cap 的语义（防软锁），
+  给攻击力/跳跃也套保底等于把「更狠」直接抹平。DESIGN §3 里这句话现在有代码对应。
+  ③`sleep_skip_night` 的实现踩到 26.3 的**日夜系统重构**：`Level.setDayTime` 已经不存在，
+  时间是 `ServerClockManager` + `WorldClocks.OVERWORLD` + `ClockTimeMarkers` 的标记制。
+  以后凡是「改时间 / 读时间」的活，一律先 javap 这三个类，别照抄旧版记忆。
+  ④`show_in_tab=false` 不只是「不发 PlayerInfo」：摘掉 PlayerInfo 时部分客户端会连玩家实体一起
+  丢掉，所以同时补发一次 `ClientboundAddEntityPacket`，让身体仍在（退化为默认皮肤）。
+  **皮肤依赖 PlayerInfo 这条事实仍然成立**——关掉 tab 就必然没有正版皮肤，这是取舍不是 bug。
+  ⑤`idle_hunger=false` 的实现是「每 tick 补满」而不是「跳过 foodData.tick」：
+  后者要 mixin 进原版 tick，且会让饥饿同步包停在旧值；补满对原版完全无侵入。
+
+
 ## 2026-10-28 · 1.3.1 换身后的护甲/副手不再蒸发；`enable` 并入 `count`
 
 - **为什么**：①`swapPlayerState` 是对调 **41 格**（主栏 + 盔甲 + 副手），所以「你在某具分身上穿过的

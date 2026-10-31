@@ -1,7 +1,13 @@
 package dev.lx.multibody.session;
 
+import dev.lx.multibody.Multibody;
 import dev.lx.multibody.fake.FakePlayerManager;
 import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.stats.Stats;
+import net.minecraft.world.clock.ClockTimeMarkers;
+import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetCursorItemPacket;
 import net.minecraft.server.MinecraftServer;
@@ -54,6 +60,13 @@ public final class MultibodySession {
     private int ticksUntilSwitch;
     /** 启用时刻的属性基值：合并回收时的封顶（保底 floor 会虚增求和，见 mergeBack） */
     private double preMaxHealth, preSpeed, preBlockReach, preEntityReach;
+    /**
+     * 可选属性池（config split_attributes）：本次会话额外参与均分的属性 → **启用前基值**。
+     * 与四项基础 cap 同构：值存在各身体实体的 attribute base 上、随灵魂互换，
+     * 启用前基值只用来做 mergeBack 的封顶（否则保底/浮点会虚增）；必须跟着快照落盘，
+     * 否则「挂起恢复 → disable」的合并就没有上限依据。
+     */
+    private final java.util.LinkedHashMap<Holder<Attribute>, Double> preAttrs = new java.util.LinkedHashMap<>();
 
     public MultibodySession(ServerPlayer self, List<FakePlayerManager.FakeEntry> fakes, SwitchMode mode) {
         this.self = self;
@@ -124,6 +137,13 @@ public final class MultibodySession {
                 rearm();
             }
         }
+        // 睡觉「假人视作已睡」（config sleep_skip_night）：原版要凑够睡眠占比才天亮，
+        // 分身从不睡觉 → 单人永远等不到早晨。这里睡满 1s 就直接拨到 WAKE_UP_FROM_SLEEP
+        // 时间标记再唤醒（26.3 的日夜已经改成 clock 系统，旧的 setDayTime 不再存在）。
+        if (!fakes.isEmpty() && self.isSleeping() && self.getSleepTimer() >= 20
+            && dev.lx.multibody.MultibodyConfig.get().sleepSkipNight()) {
+            skipNight(server);
+        }
         if (fakes.isEmpty() && revivings.isEmpty() && self.isAlive()) {
             // 分身清零（你还活着）：自动关闭会话，保留自己的存活份额（死亡代价，reset 可重开）
             MultibodySettings.putHungerCap(server, self.getUUID(), MultibodyHunger.capOf(self));
@@ -148,6 +168,21 @@ public final class MultibodySession {
             switchToNext();
             rearm();
         }
+    }
+
+    /** 睡到天亮：把主世界 clock 拨到「起床」时间标记，然后唤醒（分身在旁也算睡了） */
+    private void skipNight(MinecraftServer server) {
+        try {
+            var clocks = server.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.WORLD_CLOCK);
+            var clock = clocks.getValue(WorldClocks.OVERWORLD);
+            if (clock != null) {
+                server.clockManager().moveToTimeMarker(clocks.wrapAsHolder(clock), ClockTimeMarkers.WAKE_UP_FROM_SLEEP);
+            }
+        } catch (Throwable t) {
+            Multibody.LOGGER.warn("[multibody] sleep skip failed", t);
+        }
+        self.stopSleeping();
+        self.sendOverlayMessage(Component.literal("✦ 分身视作已睡——天亮了"));
     }
 
     public void rearm() {
@@ -180,6 +215,8 @@ public final class MultibodySession {
         for (FakePlayerManager.FakeEntry e : fakes) {
             applyCaps(e.player(), maxHealth, speed, blockReach, entityReach);
         }
+        // 可选属性池（config split_attributes）：四项基础 cap 之外，按同一个 n 均分
+        applySplitPool(n);
         // 饥饿上限：owner 持久 cap ÷ n（floor，≥1），注册到运行时表并钳制现有值
         int ownerHungerCap = MultibodySettings.loadHungerCap(self.level().getServer(), self.getUUID());
         int bodyHungerCap = Math.max(1, ownerHungerCap / n);
@@ -234,6 +271,14 @@ public final class MultibodySession {
             Math.min(speed, preSpeed),
             Math.min(blockReach, preBlockReach),
             Math.min(entityReach, preEntityReach));
+        // 可选属性池：求和回真身，同样以启用前基值封顶
+        for (var entry : preAttrs.entrySet()) {
+            double sum = 0;
+            for (ServerPlayer body : bodies) {
+                sum += attrBase(body, entry.getKey());
+            }
+            setAttrBase(self, entry.getKey(), Math.min(sum, entry.getValue()));
+        }
         self.setHealth((float) Math.min(self.getHealth(), self.getMaxHealth()));
         // 背包容量求和持久化（double 无 floor 损耗）+ 物品并回真身 + 清注册表
         double capacityTotal = 0;
@@ -428,11 +473,13 @@ public final class MultibodySession {
      * 从挂起快照重建会话。各身体的实体状态都在它们自己的 .dat 里，
      * 这里只回填轮转游标 / 剩余计时 / **启用前基值**——后者是 mergeBack 的封顶依据，
      * 丢了会把「合并上限」当成当前分份值，一合并就永久缩水。
+     * {@code preSplitBases} = 属性池的启用前基值（属性 id → 值），同理必须回填。
      */
     public static MultibodySession restored(ServerPlayer self, List<FakePlayerManager.FakeEntry> fakes,
                                             SwitchMode mode, double preMaxHealth, double preSpeed,
                                             double preBlockReach, double preEntityReach,
-                                            int cursor, int ticksUntilSwitch) {
+                                            int cursor, int ticksUntilSwitch,
+                                            java.util.Map<String, Double> preSplitBases) {
         MultibodySession session = new MultibodySession(self, fakes, mode);
         session.preMaxHealth = preMaxHealth;
         session.preSpeed = preSpeed;
@@ -440,7 +487,102 @@ public final class MultibodySession {
         session.preEntityReach = preEntityReach;
         session.cursor = cursor;
         session.ticksUntilSwitch = Math.max(1, ticksUntilSwitch);
+        if (preSplitBases != null) {
+            for (var entry : preSplitBases.entrySet()) {
+                Holder<Attribute> holder = holderOf(entry.getKey());
+                if (holder != null) {
+                    session.preAttrs.put(holder, entry.getValue());
+                }
+            }
+        }
         return session;
+    }
+
+    /** 属性 id（"minecraft:attack_damage"）→ 注册表 holder；未知返回 null */
+    public static Holder<Attribute> holderOf(String name) {
+        Identifier id = Identifier.tryParse(name);
+        net.minecraft.world.entity.ai.attributes.Attribute attr =
+            id == null ? null : BuiltInRegistries.ATTRIBUTE.getValue(id);
+        return attr == null ? null : BuiltInRegistries.ATTRIBUTE.wrapAsHolder(attr);
+    }
+
+    /** 属性池的启用前基值（挂起快照用；属性 id → 值） */
+    public java.util.Map<String, Double> preSplitBases() {
+        java.util.LinkedHashMap<String, Double> out = new java.util.LinkedHashMap<>();
+        for (var entry : preAttrs.entrySet()) {
+            Identifier id = BuiltInRegistries.ATTRIBUTE.getKey(entry.getKey().value());
+            if (id != null) {
+                out.put(id.toString(), entry.getValue());
+            }
+        }
+        return out;
+    }
+
+    /** 当前会话参与的属性池（status 显示 / reset 用） */
+    public java.util.Set<Holder<Attribute>> splitPoolInUse() {
+        return java.util.Collections.unmodifiableSet(preAttrs.keySet());
+    }
+
+    /** config split_attributes → 已注册属性（未知名字 warn 后忽略，去重且排除四项基础 cap） */
+    private static List<Holder<Attribute>> splitPool() {
+        List<Holder<Attribute>> out = new ArrayList<>();
+        for (String name : dev.lx.multibody.MultibodyConfig.get().splitAttributes()) {
+            Holder<Attribute> holder = holderOf(name);
+            if (holder == null) {
+                Multibody.LOGGER.warn("[multibody] split_attributes: 未知属性 {}（已忽略）", name);
+                continue;
+            }
+            if (isCoreAttr(holder)) {
+                continue;
+            }
+            if (!out.contains(holder)) {
+                out.add(holder);
+            }
+        }
+        return out;
+    }
+
+    private static boolean isCoreAttr(Holder<Attribute> holder) {
+        return holder.equals(Attributes.MAX_HEALTH)
+            || holder.equals(Attributes.MOVEMENT_SPEED)
+            || holder.equals(Attributes.BLOCK_INTERACTION_RANGE)
+            || holder.equals(Attributes.ENTITY_INTERACTION_RANGE);
+    }
+
+    /** 属性池均分：记录启用前基值 → 各身体 base = pre/n（保底只覆盖四项基础，DESIGN §3） */
+    private void applySplitPool(int n) {
+        preAttrs.clear();
+        List<Holder<Attribute>> pool = splitPool();
+        if (pool.isEmpty()) {
+            return;
+        }
+        List<ServerPlayer> bodies = new ArrayList<>();
+        bodies.add(self);
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            bodies.add(e.player());
+        }
+        for (Holder<Attribute> holder : pool) {
+            if (self.getAttribute(holder) == null) {
+                Multibody.LOGGER.warn("[multibody] split_attributes: 实体上没有该属性，已跳过");
+                continue;
+            }
+            double base = attrBase(self, holder);
+            preAttrs.put(holder, base);
+            double share = base / n;
+            for (ServerPlayer body : bodies) {
+                setAttrBase(body, holder, share);
+            }
+        }
+    }
+
+    /** game over：属性池回到原版默认（会话结束，属性不再分份） */
+    public void resetSplitPool(ServerPlayer body) {
+        for (Holder<Attribute> holder : preAttrs.keySet()) {
+            if (body.getAttribute(holder) != null) {
+                setAttrBase(body, holder, holder.value().getDefaultValue());
+            }
+        }
+        preAttrs.clear();
     }
 
     public List<RevivingBody> revivings() {
@@ -583,7 +725,7 @@ public final class MultibodySession {
         }
     }
 
-    private static void swapPlayerState(ServerPlayer a, ServerPlayer b) {
+    private void swapPlayerState(ServerPlayer a, ServerPlayer b) {
         // 位置与朝向：真身走 handler.teleport（同步客户端）；假人 absSnapTo
         double ax = a.getX(), ay = a.getY(), az = a.getZ();
         float aYaw = a.getYRot(), aPitch = a.getXRot();
@@ -599,6 +741,10 @@ public final class MultibodySession {
         swapAttrBase(a, b, Attributes.MOVEMENT_SPEED);
         swapAttrBase(a, b, Attributes.BLOCK_INTERACTION_RANGE);
         swapAttrBase(a, b, Attributes.ENTITY_INTERACTION_RANGE);
+        // 可选属性池同样随灵魂走（每具身体持有自己那份）
+        for (Holder<Attribute> h : preAttrs.keySet()) {
+            swapAttrBase(a, b, h);
+        }
 
         // 饥饿上限随身体走（真身重写；cap 先换，随后的食物互换天然落在新上限内）
         int capA = MultibodyHunger.capOf(a), capB = MultibodyHunger.capOf(b);
@@ -723,6 +869,7 @@ public final class MultibodySession {
         if (fakes.isEmpty() && revivings.isEmpty()) {
             MultibodySessions.removeQuietly(newSelf.getUUID());
             MultibodySession.applyVanillaDefaults(newSelf);
+            resetSplitPool(newSelf);
             MultibodyHunger.clear(newSelf.getUUID());
             MultibodySettings.putHungerCap(server, newSelf.getUUID(), 20);
             MultibodyCapacity.clear(newSelf.getUUID());

@@ -243,6 +243,15 @@ public final class MultibodyCommand {
         player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED).setBaseValue(0.10);
         player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.BLOCK_INTERACTION_RANGE).setBaseValue(4.5);
         player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ENTITY_INTERACTION_RANGE).setBaseValue(3.0);
+        // 属性池里的属性也回原版默认（分过份就说明它们被动过）
+        for (String name : dev.lx.multibody.MultibodyConfig.get().splitAttributes()) {
+            net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> holder =
+                MultibodySession.holderOf(name);
+            var instance = holder == null ? null : player.getAttribute(holder);
+            if (instance != null) {
+                instance.setBaseValue(holder.value().getDefaultValue());
+            }
+        }
         player.setHealth(player.getMaxHealth());
         MultibodyHunger.clear(player.getUUID());
         MultibodySettings.putHungerCap(server, player.getUUID(), 20);
@@ -329,11 +338,12 @@ public final class MultibodyCommand {
             return 1;
         }
         ctx.getSource().sendSuccess(() -> Component.literal(String.format(
-            "会话：%d 具分身 + %d 待复活 | 死亡路线：%s | 受伤救场：%s | 顺序：%s | 周期 %s | 距下次切换 %ds",
+            "会话：%d 具分身 + %d 待复活 | 死亡路线：%s | 受伤救场：%s | 顺序：%s | 属性池：%d 项 | 周期 %s | 距下次切换 %ds",
             session.fakes().size(), session.revivings().size(),
             session.revive() ? "复活" : "阵亡",
             session.damagePull() ? "开" : "关",
             dev.lx.multibody.MultibodyConfig.get().randomOrder() ? "随机" : "轮转",
+            session.splitPoolInUse().size(),
             session.mode().describe(), session.secondsUntilSwitch())), false);
         List<FakePlayerManager.FakeEntry> fakes = session.fakes();
         for (int i = 0; i < fakes.size(); i++) {

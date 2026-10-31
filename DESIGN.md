@@ -196,8 +196,9 @@ MultibodySession（每玩家一份）
 | 不被踢 | mixin 在 keepalive 超时判定处（`ServerCommonPacketListenerImpl` / handler 的 tick 检查）对假人跳过；具体目标类以 26.3 实测为准 |
 | 不落盘 | mixin 在 playerdata 保存路径跳过假人（`fake` flag 判断）；双保险：`SERVER_STOPPING` 回收 + 加载时清理带标记的孤儿档 |
 | tab 列表 | **保留在 tab**（客户端没有 PlayerInfo 条目就不渲染皮肤；藏名暂接受） |
-| 行为 | 假人是无输入的真玩家 tick：站桩不乱动、会饿会被打。可配 `idle_hunger=false` 关闭闲置饥饿消耗 |
-| 睡眠/幻翼 | 假人从不睡觉 → insomnia 累积会招幻翼（**玩法上接受**：分身不睡觉活该挨幻翼；后续可加配置屏蔽） |
+| 行为 | 假人是无输入的真玩家 tick：站桩不乱动、会饿会被打。`idle_hunger=false`（1.6.0）关掉闲置饥饿消耗 |
+| 睡眠/幻翼 | 假人从不睡觉 → insomnia 累积会招幻翼（默认接受，玩法上"分身不睡觉活该挨幻翼"）；`warn_phantom=false`（1.6.0）可屏蔽 |
+| tab 列表 | 默认保留（皮肤渲染依赖 PlayerInfo）；`show_in_tab=false`（1.6.0）可摘除，代价是失去正版皮肤 |
 | 刷怪 | 假人计入玩家数 → 周边刷怪量按人数放大（接受，且符合"分身危险"的主题） |
 
 > 参考先例（只借思路，不抄实现）：Carpet `EntityPlayerMPFake`（LGPL，本 mod 不依赖它）、
@@ -245,7 +246,7 @@ MultibodySession（每玩家一份）
 | 玩家下线 | 会话**挂起**（1.1.5）：不合并份额。每个假人的完整状态走**原版 playerdata** 落盘（UUID 确定性）、实体拆除；multibody 元信息写世界根 `multibody-sessions.json`。上线时重建假人、读回状态，会话原样续上 |
 | 服务器关闭 | `SERVER_STOPPING`：逐会话同一套挂起（**不是**合并回收）；下次启动、该玩家进世界时恢复 |
 | 传送门 | 真身过门后槽位照常（跨维度切换 = 原版跨维度 TP）；假人留在原维度各自站桩 |
-| 睡觉 | 当前操控的身体可以睡 = 给**那具身体**设重生点（重生点随灵魂互换，§5）；假人从不睡觉 → 睡眠占比凑不齐，**睡觉只存点不跳夜**（原版语义，接受；要跳夜 /time set，后续可做"假人视作已睡"的 mixin） |
+| 睡觉 | 当前操控的身体可以睡 = 给**那具身体**设重生点（重生点随灵魂互换，§5）。假人从不睡觉 → 睡眠占比凑不齐；`sleep_skip_night=true`（1.6.0，默认开）时主人睡满 1s 即把主世界 clock 拨到 `WAKE_UP_FROM_SLEEP` 并唤醒（**假人视作已睡**）。关掉则退回"只存点不跳夜"的原版语义 |
 | 其他玩家视角 | 看到 x 个同肤玩家各站一处 + tab 多 x-1 人（接受，自用 mod 不追求隐蔽） |
 | 进度/成就 | 假人 UUID 独立 → 各自独立进度树（噪音，接受；后续可屏蔽发给假人的 advancement 包） |
 | enable 时正在骑乘/开容器 | 先强制下马/关容器再摊分 |
@@ -269,13 +270,15 @@ MultibodySession（每玩家一份）
   （世界根目录 `multibody-settings.json`），重进世界自动恢复。
 - 配置文件 `config/multibody.json`（1.4.0 落地：懒加载 + SERVER_STARTING 重读——
   改完重进世界即生效；首次运行写模板；坏键/缺键回内置默认并 warn）。
-  **已实装 8 组**：`default_interval=15`、`warn_seconds=3`（预警窗，0=不预警）、
+  **已实装 12 组**（1.6.0 起全量）：`default_interval=15`、`warn_seconds=3`（预警窗，0=不预警）、
   `damage_pull=true`、`damage_pull_suppress_sec=4`（救场每具抑制窗）、
   `revive_default=true`、`essence_despawn_sec=300`（残渣消失，0=永不）、
   `random_order=false`（随机切换顺序）、
-  `attribute_floors`（max_health=1.0 / speed=0.03 / block_reach=1.5 / entity_reach=1.0）。
-  **预留 4 键**（功能实装时接入，键名沿用）：`idle_hunger`、`show_in_tab=true`、
-  `warn_phantom=true`、`split_attributes=[]`。
+  `attribute_floors`（max_health=1.0 / speed=0.03 / block_reach=1.5 / entity_reach=1.0）、
+  `split_attributes=[]`（可选属性池，填属性 id 数组）、
+  `idle_hunger=true`（false = 闲置分身不饿）、`show_in_tab=true`（false = 假人从 tab 摘除，
+  代价是没有正版皮肤）、`warn_phantom=true`（false = 假人不累积失眠、不招幻翼）、
+  `sleep_skip_night=true`（主人睡觉视假人为已睡，直接天亮）。
   原则：凡「默认值」，出处只允许是 config（1.3.0 的教训——restore 漏读字段会静默覆盖玩家选择）。
 
 ## 9. 持久化（1.1.5 落地）
