@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.7.2+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.7.3+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,17 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.7.3，面板按钮重叠 + 开面板即崩）**：两个独立 bug。
+  ①**按钮互相压住**（用户澄清：不是文字截断）——三按钮摆在 `cx-96-4`/`cx-48`/`cx+4`、宽都 96，
+  第一个右边界 `cx-4` 压进第二个左边界 `cx-48`，后画的盖掉前面的。修 = 从左边界累加
+  `(bw+gap)*i`，卡片与按钮共用一份 `geometry()`。
+  ②**`Can only blur once per frame` 崩**——`extractRenderState` 里自己调了 `extractBackground`，
+  而外层 `extractRenderStateWithTooltipAndSubtitles` **已经调过一次**（字节码实证）。修 = 删掉自己那次。
+  另外把 widget 排版抽成可重入的 `layoutWidgets()`：`init()` 时服务端状态还没到、卡片矮，
+  状态到货后卡片变高，按钮不重摆就会飘出卡片。
+  **判准**：UI 重叠先量坐标边界（A 右 vs B 左），别先猜文字宽度；`Screen.extractRenderState`
+  里不画背景；"异步数据决定布局"的界面必须有可重入排版函数。
 
 - **2026-10-31（1.7.2，面板排版重写）**：用户截图显示按钮只剩「开启多」「切到下」——不是 GUI scale
   没适配，是**按钮宽度写死 96px 而中文文案更长**，原版按钮只裁不换行。重写：

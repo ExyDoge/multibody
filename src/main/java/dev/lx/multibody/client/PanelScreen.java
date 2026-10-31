@@ -9,9 +9,14 @@ import net.minecraft.network.chat.Component;
 /**
  * 多身控制面板（M4）。
  *
- * <p>排版要点（1.7.2 修）：**一切尺寸都从 `font.width` 与固定卡片宽度算出来**，不用魔法常量。
- * 1.7.0/1.7.1 的首版把按钮写死 96px 宽、文字却更长，于是被截断成「开启多」「切到下」——
- * 不是 GUI scale 的锅，是我没按文字实际宽度排版。
+ * <p><b>排版铁律</b>：所有几何都来自同一个 {@link #geometry()}，按钮与卡片用同一份坐标——
+ * 1.7.0/1.7.1 的真实毛病不是文字截断，而是**三个按钮的坐标互相重叠**：
+ * 分别摆在 {@code cx-96-4} / {@code cx-48} / {@code cx+4}、宽都是 96，
+ * 第一个的右边界（{@code cx-4}）压进了第二个的左边界（{@code cx-48}），
+ * 于是前两个按钮被后面的盖掉，看起来像文字被截断。现在从左边界累加 {@code (bw+gap)*i}。
+ *
+ * <p><b>压暗交给原版</b>：外层 {@code extractRenderStateWithTooltipAndSubtitles} 已经调过
+ * {@code extractBackground}（字节码实证），这里再调一次会 "Can only blur once per frame" 直接崩。
  */
 public final class PanelScreen extends Screen {
     private static final int PANEL_W = 320;
@@ -30,32 +35,66 @@ public final class PanelScreen extends Screen {
     private Button enableButton;
     private Button disableButton;
     private Button switchButton;
+    private Button closeButton;
 
     PanelScreen() {
         super(Component.literal("多身控制面板"));
     }
 
+    /** 卡片几何：{left, top, width, height}。按钮与卡片共用，改布局只改这一处。 */
+    private int[] geometry() {
+        MultibodyNetworking.StatePayload s = MultibodyClient.state();
+        boolean active = s != null && s.active();
+        int bodyRows = active ? s.bodies().size() : 0;
+        // 标题(16) + 内容(空态 32 / 有会话 25 + 行数) + 底部两个按钮区
+        int contentH = active ? 25 + bodyRows * ROW_H : 32;
+        int ph = PAD + 16 + contentH + 8 + BTN_H * 2 + 8 + PAD;
+        int pw = Math.min(PANEL_W, Math.max(200, this.width - 40));
+        int left = (this.width - pw) / 2;
+        int top = Math.max(8, (this.height - ph) / 2);
+        return new int[]{left, top, pw, ph};
+    }
+
     @Override
     protected void init() {
-        int pw = Math.min(PANEL_W, this.width - 40);
-        int left = (this.width - pw) / 2;
+        enableButton = addRenderableWidget(Button.builder(Component.literal("开启…"),
+            b -> MultibodyClient.openEnablePicker()).build());
+        switchButton = addRenderableWidget(Button.builder(Component.literal("下一具"),
+            b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_SWITCH, 0)).build());
+        disableButton = addRenderableWidget(Button.builder(Component.literal("关闭会话"),
+            b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_DISABLE, 0)).build());
+        closeButton = addRenderableWidget(Button.builder(Component.literal("关闭面板"), b -> onClose()).build());
+        layoutWidgets();
+        onState();
+    }
+
+    /**
+     * 按当前几何摆好四个按钮。
+     * ⚠ 必须能被 {@link #onState()} 再调一次：`init()` 跑的时候状态快照往往还没到
+     * （空态卡片矮），等状态到货卡片变高，按钮若停在旧位置就会飘到卡片外面。
+     */
+    private void layoutWidgets() {
+        int[] geo = geometry();
+        int left = geo[0], top = geo[1], pw = geo[2], ph = geo[3];
         int inner = pw - PAD * 2;
-        // 三按钮等分，宽度来自卡片宽度而不是常量——文字再长也不会被切
         int gap = 4;
         int bw = (inner - gap * 2) / 3;
-        int by = this.height - 56;
+        int by = top + ph - PAD - BTN_H * 2 - 6;
 
-        enableButton = addRenderableWidget(Button.builder(Component.literal("开启…"),
-            b -> MultibodyClient.openEnablePicker()).bounds(left + PAD, by, bw, BTN_H).build());
-        switchButton = addRenderableWidget(Button.builder(Component.literal("下一具"),
-            b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_SWITCH, 0))
-            .bounds(left + PAD + bw + gap, by, bw, BTN_H).build());
-        disableButton = addRenderableWidget(Button.builder(Component.literal("关闭会话"),
-            b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_DISABLE, 0))
-            .bounds(left + PAD + (bw + gap) * 2, by, bw, BTN_H).build());
-        addRenderableWidget(Button.builder(Component.literal("关闭面板"), b -> onClose())
-            .bounds(left + PAD + (inner - 100) / 2, by + BTN_H + 6, 100, BTN_H).build());
-        onState();
+        place(enableButton, left + PAD, by, bw);
+        place(switchButton, left + PAD + (bw + gap), by, bw);
+        place(disableButton, left + PAD + (bw + gap) * 2, by, bw);
+        place(closeButton, left + PAD + (inner - 100) / 2, by + BTN_H + 6, 100);
+    }
+
+    private static void place(net.minecraft.client.gui.components.AbstractWidget w, int x, int y, int width) {
+        if (w == null) {
+            return;
+        }
+        w.setX(x);
+        w.setY(y);
+        w.setWidth(width);
+        w.setHeight(BTN_H);
     }
 
     /** 服务端推来新状态 / 面板刚打开：按有无会话切换按钮可用性与文案 */
@@ -71,25 +110,20 @@ public final class PanelScreen extends Screen {
         if (enableButton != null) {
             enableButton.setMessage(Component.literal(active ? "改份数…" : "开启多身…"));
         }
+        // 状态到货 / 份数变化 → 卡片高度变了，按钮要跟着重新摆
+        if (this.minecraft != null) {
+            layoutWidgets();
+        }
     }
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
-        this.extractBackground(g, mouseX, mouseY, partialTick); // 原版同款压暗，不自己填满屏黑
-
-        int pw = Math.min(PANEL_W, this.width - 40);
-        int left = (this.width - pw) / 2;
+        // 压暗由外层 extractRenderStateWithTooltipAndSubtitles 负责，这里不要再调 extractBackground
+        int[] geo = geometry();
+        int left = geo[0], top = geo[1], pw = geo[2], ph = geo[3];
         int inner = pw - PAD * 2;
-        int cx = this.width / 2;
+        int cx = left + pw / 2;
 
-        MultibodyNetworking.StatePayload s = MultibodyClient.state();
-        int bodyRows = s != null && s.active() ? s.bodies().size() : 0;
-        // 卡片高度按内容算：标题 + 概要(1~2 行) + 身体行 + 底部按钮区
-        int contentH = 20 + (s == null || !s.active() ? 32 : 16 + bodyRows * ROW_H) + 8;
-        int ph = contentH + BTN_H * 2 + 18;
-        int top = Math.max(16, (this.height - ph) / 2 - 20);
-
-        // 卡片：底 + 边框
         g.fill(left, top, left + pw, top + ph, COLOR_BG);
         g.outline(left, top, pw, ph, COLOR_BORDER);
 
@@ -97,6 +131,7 @@ public final class PanelScreen extends Screen {
         g.centeredText(this.font, Component.literal("多身控制面板"), cx, y, COLOR_TITLE);
         y += 16;
 
+        MultibodyNetworking.StatePayload s = MultibodyClient.state();
         if (s == null) {
             g.centeredText(this.font, Component.literal("正在读取状态…"), cx, y, COLOR_DIM);
             super.extractRenderState(g, mouseX, mouseY, partialTick);
@@ -110,7 +145,6 @@ public final class PanelScreen extends Screen {
             return;
         }
 
-        // 概要：拆成两行，避免一行太长超出卡片
         g.text(this.font, String.format("%d 具身体 · %s · 救场%s · 顺序%s",
                 s.bodies().size(), s.revive() ? "复活" : "阵亡",
                 s.damagePull() ? "开" : "关", s.randomOrder() ? "随机" : "轮转"),
@@ -120,13 +154,11 @@ public final class PanelScreen extends Screen {
             left + PAD, y, COLOR_DIM);
         y += 14;
 
-        // 身体行：名字（定宽）+ 血条（定宽）+ 数值，全部按卡片内宽分配
         int nameW = 88;
         int barW = 72;
         int numX = left + PAD + nameW + barW + 10;
         for (MultibodyNetworking.BodyView v : s.bodies()) {
-            String name = v.slot() == 0 ? v.name() + "(你)" : v.name();
-            name = trim(name, nameW);
+            String name = trim(v.slot() == 0 ? v.name() + "(你)" : v.name(), nameW);
             int color = v.reviving() ? COLOR_DIM : COLOR_TEXT;
             g.text(this.font, name, left + PAD, y, color);
             if (v.reviving()) {
@@ -144,7 +176,7 @@ public final class PanelScreen extends Screen {
         super.extractRenderState(g, mouseX, mouseY, partialTick);
     }
 
-    /** 名字超出可用宽度就截断加省略号（假人名最长 16 字符，中文宽度会更宽） */
+    /** 名字超出可用宽度就截断加省略号 */
     private String trim(String text, int maxWidth) {
         if (this.font.width(text) <= maxWidth) {
             return text;

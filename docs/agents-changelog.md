@@ -3,6 +3,27 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
+## 2026-11-01 · 1.7.3 面板：按钮重叠 + 开面板就崩
+
+- **为什么**（两个独立 bug，用户两次实测分别暴露）：
+  ①**按钮互相压住**——不是文字被截断（我上一版判断错了）。三个按钮分别摆在
+  `cx-96-4` / `cx-48` / `cx+4`、宽都是 96：第一个右边界 `cx-4` 压进第二个左边界 `cx-48`，
+  后画的把前面的盖掉，视觉上就成了「开启多」「切到下」。修 = 从左边界累加 `(bw+gap)*i`，
+  且**卡片与按钮共用同一份 `geometry()`**。
+  ②**打开面板直接崩**：`Can only blur once per frame`。我在 `extractRenderState` 里调了
+  `extractBackground(...)`，而外层 `extractRenderStateWithTooltipAndSubtitles` **已经调过一次**
+  （字节码实证：`nextStratum → extractBackground → nextStratum → extractRenderState`）。
+  修 = 删掉自己那次，压暗交给原版。
+- **上下文影响**：
+  ①**`Screen.extractRenderState` 里绝不能再画背景**——外层已经画了。26.3 的背景是
+  "blur once per frame" 的硬约束，重复调用是**崩溃**而不是叠加。
+  ②**widget 坐标必须在「内容尺寸确定之后」算**：`init()` 跑的时候服务端状态往往还没到
+  （空态卡片矮），状态到货后卡片变高、按钮却停在旧位置会飘出卡片。修 = 抽出 `layoutWidgets()`，
+  `init()` 与 `onState()` 都调它。**凡"异步数据决定布局"的界面，都要有这样一个可重入的排版函数。**
+  ③排查 UI 问题时，**先量坐标再猜文字**：这次我按"文字宽度不够"改了一轮，白改。
+  重叠类 bug 的正确判据是「A 的右边界 vs B 的左边界」，不是 `font.width`。
+
+
 ## 2026-10-31 · 1.7.2 面板排版：按钮文字被截断
 
 - **为什么**：用户截图显示按钮只剩「开启多」「切到下」——不是 GUI scale 没适配，
