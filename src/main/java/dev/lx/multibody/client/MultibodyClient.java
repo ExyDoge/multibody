@@ -182,9 +182,13 @@ public final class MultibodyClient implements ClientModInitializer {
      * <p>⚠ **min == max 就发 fixed，min < max 才发 random** —— 服务端据此决定是否走随机分支。
      * 这样「固定/随机」不需要一个额外布尔，避免它和「切换顺序」那个同名概念搞混（1.9.0 踩过）。
      */
+    /** 切换周期上界（秒）。与 {@code PanelScreen.MAX_INTERVAL} 必须一致 —— 面板只是入口，这里是出口 */
+    static final int MAX_INTERVAL_SEC = 3600;
+
     static void sendInterval(int minSec, int maxSec) {
-        int lo = Math.clamp(minSec, 1, 600);
-        int hi = Math.clamp(Math.max(lo, maxSec), lo, 600);
+        // ⚠ 上界必须与 PanelScreen.MAX_INTERVAL 一致（这里是真正的出口，改了那边不改这里等于没改）
+        int lo = Math.clamp(minSec, 1, MAX_INTERVAL_SEC);
+        int hi = Math.clamp(Math.max(lo, maxSec), lo, MAX_INTERVAL_SEC);
         // 编码：低 16 位 = min，高 16 位 = max。不走命令——命令会往聊天栏回执，面板连点几下就刷屏。
         sendAction(MultibodyNetworking.ActionPayload.ACTION_SET_INTERVAL, lo | (hi << 16));
     }

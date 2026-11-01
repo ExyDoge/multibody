@@ -307,13 +307,19 @@ public final class MultibodyServerNet {
             boolean pull = srv == null ? cfg.damagePull()
                 : dev.lx.multibody.session.MultibodySettings.loadDamagePullOrDefault(
                     srv, player.getUUID(), cfg.damagePull());
-            // 周期显示：无会话时报"下次 enable 会用多少"（settings 里存的，没有则 config 默认）
-            int intervalSec = srv == null ? cfg.defaultIntervalSec()
+            // 周期显示：无会话时报"下次 enable 会用多少"（settings 里存的，没有则 config 默认）。
+            // 🔴 必须把 min **和 max** 都取出来：以前这里写死成 min= max= intervalSec，
+            //   于是玩家在无会话时设的「随机 90~120」推给面板时变成「固定 90」，
+            //   面板据此判定"当前是固定模式"，再点随机又按固定处理 → 永远切不过去（用户实测）。
+            var storedMode = srv == null
+                ? dev.lx.multibody.session.SwitchMode.fixed(cfg.defaultIntervalSec())
                 : dev.lx.multibody.session.MultibodySettings.loadOrDefault(
                     srv, player.getUUID(),
-                    dev.lx.multibody.session.SwitchMode.fixed(cfg.defaultIntervalSec())).minTicks() / 20;
+                    dev.lx.multibody.session.SwitchMode.fixed(cfg.defaultIntervalSec()));
+            int minSec = storedMode.minTicks() / 20;
+            int maxSec = storedMode.maxTicks() / 20;
             return new MultibodyNetworking.StatePayload(false, revive, pull,
-                "-", intervalSec, intervalSec, 0, null, null, global, List.of());
+                "-", minSec, maxSec, 0, null, null, global, List.of());
         }
         // ⚠ 视图列表按 **slot 固定排序**，不按「谁在操控」重排。
         //   以前第 0 项恒为 self 实体，而换身只是互换状态、实体对象不变——

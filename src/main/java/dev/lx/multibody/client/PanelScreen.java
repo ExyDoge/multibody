@@ -87,6 +87,8 @@ public final class PanelScreen extends Screen {
     private int tab = TAB_STATUS;
     /** 内容区上下的留白（由 geometry 算出，让内容在卡片内垂直居中） */
     private int contentPad = 10;
+    /** 一行临时提示（操作被拒绝时的原因）。下次成功操作自动清空 */
+    private String banner;
 
     // —— 页签按钮 ——
     private final Button[] tabButtons = new Button[3];
@@ -463,10 +465,12 @@ public final class PanelScreen extends Screen {
             MultibodyClient.sendInterval(min, min);
             return;
         }
-        // 切随机：区间必须真的撑得开。min 已在上界时回退一格，保证 min < max <= MAX_INTERVAL。
+        // 切随机：区间必须真的撑得开。min 已在上界时**明确告诉玩家**，而不是静默失败。
         if (min >= MAX_INTERVAL) {
-            min = MAX_INTERVAL - 1;
+            banner = "间隔已是上限 " + MAX_INTERVAL + " 秒，无法再切「随机」——先把间隔调小一点";
+            return;
         }
+        banner = null;
         MultibodyClient.sendInterval(min, Math.max(min + 1, max));
     }
 
@@ -558,7 +562,11 @@ public final class PanelScreen extends Screen {
         @Override
         public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
             boolean handled = super.keyPressed(event);
-            if (event.isConfirmation()) {
+            // 🔴 不能只靠 isConfirmation()：它比的是 input()==40，而 input() 是**翻译后的键值**，
+            //   回车在这里未必是 40（用户实测「按 enter 没反应」）。
+            //   改为同时看 shortcutKey()（原始 keycode）与常见回车码，任一命中即提交。
+            int sc = event.shortcutKey();
+            if (event.isConfirmation() || sc == 257 || sc == 335 || sc == 40) {
                 commit();
             }
             return handled;
@@ -573,7 +581,30 @@ public final class PanelScreen extends Screen {
             }
         }
 
+        @Override
+        public boolean charTyped(net.minecraft.client.input.CharacterEvent event) {
+            boolean r = super.charTyped(event);
+            // 记下最后一次编辑时刻：停止输入 500ms 后由 Screen.tick 自动提交。
+            lastEditAt = System.currentTimeMillis();
+            return r;
+        }
+
+        /** 最后一次编辑的时间戳（毫秒） */
+        long lastEditAt;
+
+        /** 停止输入超过阈值 → 该提交了 */
+        boolean pendingCommit() {
+            return isFocused() && lastEditAt > 0
+                && System.currentTimeMillis() - lastEditAt > 500;
+        }
+
+        /** 外部可调用（Screen 在点空白 / 关屏 / 轮询时主动提交） */
+        void commitNow() {
+            commit();
+        }
+
         private void commit() {
+            lastEditAt = 0;
             int v;
             try {
                 v = Integer.parseInt(getValue().trim());
@@ -878,15 +909,31 @@ public final class PanelScreen extends Screen {
      * 而 active 的取值又必须同时考虑页签与业务条件——一处算清才不会被后面的覆盖。
      */
     private void applyTabVisible() {
+        // 🔴 visible 的**唯一出口**。曾在 onState() 里单独给随机块设 visible，
+        //   但本方法随后无条件按页签重写一遍 → 那次设置被覆盖，"固定模式隐藏"根本没生效。
+        //   现在随机块的显隐也在这里统一算。
+        boolean randomMode = isRandomInterval();
         for (AbstractWidget w : tabStatusWidgets) {
             w.visible = tab == TAB_STATUS;
         }
         for (AbstractWidget w : tabPlayWidgets) {
-            w.visible = tab == TAB_PLAY;
+            w.visible = tab == TAB_PLAY
+                && (randomMode || !isRandomOnlyWidget(w));
         }
         for (AbstractWidget w : tabAdvWidgets) {
             w.visible = tab == TAB_ADV;
         }
+    }
+
+    /** 固定模式下应当整块隐藏的控件（随机上限那一组） */
+    private boolean isRandomOnlyWidget(AbstractWidget w) {
+        return w == intervalMaxMinus || w == intervalMaxPlus || w == intervalMaxBox;
+    }
+
+    /** 当前是否随机区间模式（判据 = max &gt; min，与服务端一致） */
+    private static boolean isRandomInterval() {
+        MultibodyNetworking.StatePayload s = MultibodyClient.state();
+        return s != null && s.intervalMaxSec() > s.intervalMinSec();
     }
 
     /**
@@ -971,6 +1018,18 @@ public final class PanelScreen extends Screen {
             case TAB_STATUS -> drawStatus(g, left, pw, contentTop, cx);
             case TAB_PLAY -> drawPlay(g, left, pw, contentTop);
             default -> drawAdvanced(g, left, pw, top, ph, contentTop);
+        }
+
+        // 临时提示（操作被拒绝的原因）：画在关闭按钮上方，与内容区隔开
+        if (banner != null) {
+            int bannerY = top + ph - PAD - BTN_H - 14;
+            g.centeredText(this.font, Component.literal(banner), cx, bannerY, COLOR_WARN);
+        }
+
+        // 临时提示（操作被拒绝的原因）：画在关闭按钮上方，与内容区隔开
+        if (banner != null) {
+            int bannerY = top + ph - PAD - BTN_H - 14;
+            g.centeredText(this.font, Component.literal(banner), cx, bannerY, COLOR_WARN);
         }
 
         super.extractRenderState(g, mouseX, mouseY, partialTick);
@@ -1144,6 +1203,50 @@ public final class PanelScreen extends Screen {
             cut = cut.substring(0, cut.length() - 1);
         }
         return cut + "…";
+    }
+
+    /**
+     * 每 tick 检查「停止输入够久了没」，是的话自动提交。
+     *
+     * <p>为什么用轮询而不是纯事件：原版回车按键码在不同键盘布局下不可靠，
+     * 而 {@code setFocused} 只在焦点于控件之间转移时触发——两条路都覆盖不到
+     * 「打完数字就停手」这个最常见的场景（用户实测「按 enter 没反应」）。
+     */
+    @Override
+    public void tick() {
+        super.tick();
+        for (NumBox box : new NumBox[]{intervalMinBox, intervalMaxBox, suppressBox, warnBox, essenceBox}) {
+            if (box != null && box.pendingCommit()) {
+                box.commitNow();
+            }
+        }
+    }
+
+    /**
+     * 点击空白处：先提交正在编辑的输入框，再走默认逻辑。
+     *
+     * <p>{@code EditBox.setFocused(false)} 只在「焦点在控件之间转移」时被调用，
+     * 点面板空白并不经过它——所以必须在这里主动提交（用户实测「点没有按钮的位置 没用」）。
+     */
+    @Override
+    public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent event, boolean doubleClick) {
+        commitFocusedBox();
+        return super.mouseClicked(event, doubleClick);
+    }
+
+    @Override
+    public void onClose() {
+        commitFocusedBox();
+        super.onClose();
+    }
+
+    /** 提交当前有焦点的数字输入框（没有则什么都不做） */
+    private void commitFocusedBox() {
+        for (NumBox box : new NumBox[]{intervalMinBox, intervalMaxBox, suppressBox, warnBox, essenceBox}) {
+            if (box != null && box.isFocused()) {
+                box.commitNow();
+            }
+        }
     }
 
     @Override
