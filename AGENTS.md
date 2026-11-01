@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.8.6+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.8.7+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,17 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.8.7，random_order 单槽死锁）**：D5 复测里「`/multibody switch` 完全失效，
+  退出重进也无效」的真因。`switchToNext()` 的 random 分支先构造 candidates（排除 cursor），
+  **total == 1 时候选必然为空 → 直接 return**。total 只数 `fakes + revivings`，
+  所以「只剩一具分身」这个常见状态下手动切换与**定时轮转同时静默失效**；
+  cursor 又被写进快照，退出重进照样死锁。
+  - **判准：排除条件要先问「排除之后还剩不剩」；剩零个时的分支必须是"退化执行"
+    而不是"什么也不做"**——只有一个选项时选它是有意义的动作。
+  - **这类 bug 会伪装成别的症状**：用户报的是「击退不生效 + 切不了身」两件事，
+    实际开关在同一处（切不了身 → 换身继承击退那条路径根本没机会跑）。
+    **排查时优先找「多个症状共同的开关」。**
 
 - **2026-11-01（1.8.6，入水误判坠落伤害 + 存档缺失落在原点）**：1.8.5 复测时用户补的两条观察。
   - 🔴 **`grounded` 被揉成一个布尔**：`onGround() || isInWater() || onClimbable() || isFallFlying()`

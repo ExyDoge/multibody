@@ -703,9 +703,16 @@ public final class MultibodySession {
                 }
             }
             if (candidates.isEmpty()) {
-                return; // 只剩当前一具，无处可切
+                // ⚠ 1.8.5 实测 D5 副作用：「/multibody switch 完全失效，退出重进也无效」。
+                //   只有一具活槽（total == 1）时，candidates 排除 cursor 后必然为空 → 原样 return
+                //   → 手动 switch 与**定时轮转**双双死锁，玩家永远困在当前身体里；
+                //   退出重进也没用，因为 cursor 本身被写进了 multibody-sessions.json。
+                //   与它互换本身就是有意义的动作（= 切回另一侧），所以退化为固定选 0，
+                //   而不是什么都不做。
+                cursor = 0;
+            } else {
+                cursor = candidates.get(self.getRandom().nextInt(candidates.size()));
             }
-            cursor = candidates.get(self.getRandom().nextInt(candidates.size()));
         } else {
             cursor = (cursor + 1) % total;
         }
