@@ -3,6 +3,23 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
+## 2026-11-01 · 1.8.9 击退 vanished 的真因：传送包把速度清零
+
+- **为什么**：1.8.8（tick 顺序修好之后）复测仍然**完全没有击退**，而用户补了一句关键的
+  「0.8.0 那时候至少还有一个小击退，这次是完全没有」——"从有到无"意味着**某个新东西把它清零了**。
+- **上下文影响**：
+  ①🔴 **`ServerGamePacketListenerImpl.teleport(x,y,z,yaw,pitch)` 内部构造的是
+  `new PositionMoveRotation(pos, Vec3.ZERO, yaw, pitch)`**（字节码实证）。
+  客户端 `handleMovePlayer` 收到后照抄这份 deltaMovement → `setDeltaMovement(Vec3.ZERO)`。
+  于是换身那一瞬间速度被传送包**清成 0**，我们再发的 `SetEntityMotionPacket` 只是"事后找补"，
+  一旦两条包之间客户端跑了一帧预测，击退就彻底没了。
+  ②修 = 用 4 参 `PositionMoveRotation(pos, vel, yaw, pitch)` 走 2 参 `teleport(pmr, relatives)`，
+  把速度**塞进传送包本身**，不再依赖包序。补发的 motion 包保留作兜底。
+  **判准：位置同步与速度同步如果是两条包，后发的那条永远可能被前一条的清零覆盖。
+  凡是"换位置"的 API，先 javap -c 看它构造的 PositionMoveRotation 第三/四参是不是 Vec3.ZERO。**
+  ③「从有到无 vs 从强到弱」是最有价值的一类症状描述：它区分"逻辑没生效"和"值被覆盖"。
+  用户这句对比直接让我从找逻辑转向找覆盖点。
+
 ## 2026-11-01 · 1.8.8 D5 击退不继承的真因：tick 注册顺序
 
 - **为什么**：1.8.7 复测后用户给出关键对比——**「救场为关的时候，击退是正常的」**。

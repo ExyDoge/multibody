@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.8.8+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.8.9+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,18 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.8.9，击退完全消失的真因 = 传送包把速度清零）**：1.8.8 修好 tick 顺序后
+  复测**仍然完全没有击退**，而用户补了「0.8.0 那时候至少还有一个小击退，这次是完全没有了」——
+  「从有到无」= 某个新东西把它清零了。
+  - 🔴 **`teleport(x,y,z,yaw,pitch)` 内部是 `new PositionMoveRotation(pos, Vec3.ZERO, yaw, pitch)`**
+    （字节码实证）→ 客户端 `handleMovePlayer` 照抄 → `setDeltaMovement(ZERO)`。
+    换身那一瞬速度被清成 0，之后补发的 `SetEntityMotionPacket` 只是事后找补，包序一旦错开就没了。
+  - 修 = 用 `PositionMoveRotation(pos, vel, yaw, pitch)` + 2 参 `teleport(pmr, relatives)`，
+    把速度塞进传送包本身。
+  - **判准：位置同步与速度同步若分两条包，后发的那条永远可能被前一条的清零覆盖。
+    凡是"换位置"的 API，先 javap -c 看它构造的 PositionMoveRotation 的 deltaMovement 是不是 Vec3.ZERO。**
+  - **症状学**：「从有到无」vs「从强到弱」——前者是值被覆盖，后者是逻辑没生效。
 
 - **2026-11-01（1.8.8，D5 击退不继承的真因 = tick 注册顺序）**：用户给出的关键对比
   「**救场为关时击退正常**」把范围从"击退坏了"缩到"救场换身那一刻坏了"。

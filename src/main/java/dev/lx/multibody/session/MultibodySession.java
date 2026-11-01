@@ -820,7 +820,16 @@ public final class MultibodySession {
         // 位置与朝向：真身走 handler.teleport（同步客户端）；假人 absSnapTo
         double ax = a.getX(), ay = a.getY(), az = a.getZ();
         float aYaw = a.getYRot(), aPitch = a.getXRot();
-        a.connection.teleport(b.getX(), b.getY(), b.getZ(), b.getYRot(), b.getXRot());
+        // ⚠ 1.8.9：**击退速度必须随传送包一起发出**。
+        //   5 参 teleport() 内部构造的是 new PositionMoveRotation(pos, Vec3.ZERO, yaw, pitch)
+        //   （字节码实证），客户端 handleMovePlayer 会照着把 deltaMovement 设成 **零**；
+        //   我们再补发 SetEntityMotionPacket 只能算"事后找补"，一旦两条包之间
+        //   客户端跑了一帧预测，击退就彻底没了（用户实测：1.8.8 完全没击退）。
+        //   → 直接把速度塞进传送包本身，不给依赖包序的机会。
+        Vec3 velB0 = b.getDeltaMovement();
+        a.connection.teleport(new net.minecraft.world.entity.PositionMoveRotation(
+            new Vec3(b.getX(), b.getY(), b.getZ()), velB0, b.getYRot(), b.getXRot()),
+            java.util.Set.of());
         b.absSnapTo(ax, ay, az, aYaw, aPitch);
         // 假人一侧：丢掉滞留传送包并重置校验基准。
         // 不做的话下一 tick 代发 accept 会把按旧包（复活点坐标）把它搬回去——
