@@ -100,20 +100,39 @@ public final class PanelScreen extends Screen {
     private static final int ROW_LABEL_H = 14;
     /** 高级页右栏各块之间的行距 */
     private static final int ROW_GAP = 6;
-    /** 一组按钮的行高（按钮 + 行距）——geometry 与 layout 共用，避免两处漂移 */
-    private static final int PRESET_ROW_H = STEP_H + 6;
-    /** 保底输入框那一行的高度：上方 label + 框 + 行距 */
-    private static final int FLOOR_ROW_H = ROW_LABEL_H + STEP_H + ROW_GAP;
+    /** 属性组里「标签 + 控件」同一行时，标签占的宽度（保底 4 字 / 属性池 3 字） */
+    private static final int INLINE_LABEL_W = 46;
+    /** 「需先关闭会话」注释行高度（跟在「属性重置」按钮下方） */
+    private static final int RESET_HINT_H = 11;
     /** 当前右栏显示哪一组 */
     private int advGroup = ADV_GROUP_WORLD;
-    /** 内容区滚动偏移（只有高级页需要；内容超出可视区时靠鼠标滚轮） */
-    private int scrollOffset;
-    /** 高级页内容的实际总高度（layout 时算出，供 clamp 用） */
-    private int advContentH;
-    /** 高级页可视区高度（超出则允许滚动） */
-    private int advViewH;
-    /** 调试模式按钮的绘制 y（layout 时算；它跨分组，固定放右栏下方） */
+    /** 高级页右栏顶边（layout 时算，绘制共用） */
+    private int advTopY;
+    /** 属性组的实际底边（layout 时算，供内容高度与贴底布局用） */
+    private int attrBottomY;
+    /** 调试模式按钮的绘制 y（layout 时算；贴高级页版面底部，紧跟关闭按钮上方） */
     private int debugY;
+    /** 世界行为组：残渣行 label 的 y、两排开关第一排的 y */
+    private int worldLabelY;
+    private int boolTopY;
+    /** 属性组：属性池 label 的 y、候选第一排的 y、两排保底的 y、默认/重置行的 y */
+    private int poolLabelY;
+    private int presetTopY;
+    private int floorRowY0;
+    private int floorRowY1;
+    private int attrBtnRowY;
+    /**
+     * 高级页是否走「贴底布局」。
+     *
+     * <p>🔴 原版 {@code Screen} 没有滚动容器，内容超出可视区**没有任何救法**——
+     * 1.9.0 早期在高级页做过滚轮，结果是「滚了看不到自己在哪、一半控件被裁掉」，
+     * 比溢出还难用（用户 2026-11-02 实测反馈「这个滚动怪怪的」）。
+     * 现在的策略：**不滚动**，右栏控件在可用高度内等距摊开；实在装不下才压缩行距，
+     * 再装不下就让最底部那个（调试模式）让位——保证「关闭」按钮永远在最下面可点。
+     */
+    private boolean advCompact;
+    /** 调试模式按钮是否被挤到了左栏下方（高 GUI scale 时的兜底位置） */
+    private boolean debugLeftColumn;
 
     // —— 页签按钮 ——
     private final Button[] tabButtons = new Button[3];
@@ -274,19 +293,19 @@ public final class PanelScreen extends Screen {
         int playH = 6 * CONTROL_H + 14;
         // ③ 高级页（双栏：左栏选分组，右栏出控件）：
         //    右栏「世界行为」 残渣行 + 两排开关
-        //    右栏「属性」     属性池 + 候选 3×2 + 保底 2×2 + 默认/重置一行
-        //    跨分组：调试模式一行 + 属性池摘要一行
+        //    右栏「属性」     属性池（标签内联）+ 候选 3×2 + 保底 2×2 + 默认/重置 + 注脚
+        //    贴底：调试模式一行（紧跟「关闭」上方）
         // 🔴 高度从内容反推（取两组里更高的那个），不写常量估算。
         int advWorldH = ROW_LABEL_H + STEP_H + ROW_GAP          // 残渣行（label + 控件）
             + (STEP_H + ROW_GAP) * 2;                           // 两排开关
-        int advAttrH = ROW_LABEL_H + STEP_H + ROW_GAP           // 属性池输入框（label + 框）
-            + PRESET_ROW_H * 2                                  // 候选按钮 3 列 × 2 行
-            + FLOOR_ROW_H * 2                                   // 四个保底，每行两个
-            + STEP_H;                                           // 默认 / 重置一行
+        int advAttrH = STEP_H + ROW_GAP                         // 属性池（标签内联，无额外 label 行）
+            + (STEP_H + ROW_GAP) * 2                            // 候选按钮 3 列 × 2 行
+            + (STEP_H + ROW_GAP) * 2                            // 四个保底，每行两个（标签内联）
+            + ROW_GAP + STEP_H                                  // 默认 / 重置一行
+            + RESET_HINT_H;                                     // 「需先关闭会话」注脚
         int advH = Math.max(advWorldH, advAttrH)                // 右栏（两个分组取高）
-            + ROW_GAP + STEP_H                                  // 调试模式（跨分组）
-            + ROW_GAP + 10                                      // 属性池摘要
-            + 12;                                               // 「需先关闭会话」提示行
+            + ROW_GAP + STEP_H                                  // 贴底的调试模式一行
+            + 12;                                               // 与关闭按钮之间的呼吸
 
         int contentH = Math.max(Math.max(statusH, playH), advH);
 
@@ -659,7 +678,6 @@ public final class PanelScreen extends Screen {
             blurAdvBoxes();
         }
         this.tab = idx;
-        this.scrollOffset = 0;
         layoutWidgets();
         onState();
     }
@@ -1195,9 +1213,19 @@ public final class PanelScreen extends Screen {
 
         // ——— 高级页：双栏（左栏选分组，右栏出控件）———
         // 用户原话：「回退回双栏的结构，但是把子页的内容放进去」。
-        // 左栏固定 ADV_LEFT_W，右栏吃掉剩余宽度；调试模式跨分组，固定在右栏下方。
-        // 布局铁律：坐标一律从 advRightX **顺序累加**，宽度从右边界反推。
-        int advTop = contentTop - scrollOffset;
+        // 左栏固定 ADV_LEFT_W，右栏吃掉剩余宽度。
+        //
+        // 🔴 布局原则（2026-11-02 用户反馈后重定）：
+        //   ①**不滚动**。原版 Screen 没有滚动容器，自己拿 scissor 做假滚动 =
+        //     「滚了不知道自己在哪、控件被裁一半」（用户：「这个滚动怪怪的」）。
+        //   ②右栏控件在**可用高度内等距摊开**（参考原版 dialog 的竖向排版），
+        //     多出来的高度平均分给各行，而不是全堆在顶部、底部空一大块。
+        //   ③装不下才压行距（{@link #advCompact}）；再装不下让调试模式让位——
+        //     保证「关闭」永远在最下面可点。
+        //   ④调试模式**贴高级页版面底部**（用户：「放在『关闭』脑门上」），
+        //     不再跟着右栏内容走。
+        int advTop = contentTop;
+        advTopY = advTop;
         int advLeftX = left + PAD;
         int advRightX = advLeftX + ADV_LEFT_W + 10;
         int advRightW = rightEdge - advRightX;
@@ -1205,58 +1233,101 @@ public final class PanelScreen extends Screen {
         place(advWorldTab, advLeftX, advTop, ADV_LEFT_W, ADV_TAB_H);
         place(advAttrTab, advLeftX, advTop + ADV_TAB_H + ROW_GAP, ADV_LEFT_W, ADV_TAB_H);
 
-        // 右栏：两个分组各排一遍（位置一次算完，显隐交给 applyTabVisible）
+        // —— 可用高度：从 advTop 到「关闭」按钮上沿 ——
+        //   关闭按钮在 closeY，留 6px 呼吸 + 调试模式那一行（STEP_H）+ 6px
+        int closeTop = closeY;
+        int debugH = STEP_H;
+        int availH = Math.max(80, closeTop - 6 - debugH - 6 - advTop);
+        debugY = advTop + availH + 6;
+
+        // —— 各组的「自然高度」（行距用标准值）与「最小高度」（行距压到 2）——
+        //   自然高度 = 内容本身需要的；可用高度比它多 → 把富余均分进行距。
+        int wLabH = ROW_LABEL_H;              // 残渣行 label
+        int wRows = 2;                        // 两排开关
+        int wNatural = wLabH + STEP_H + ROW_GAP + (STEP_H + ROW_GAP) * wRows;
+
+        // ⚠ 属性组的标签是**内联在左**的，没有额外的 label 行——自然高度必须与
+        //   layoutWidgets 里那串累加**逐项对齐**，否则压缩判据会失真。
+        int aPresetRows = 2;                  // 候选 3×2
+        int aFloorRows = 2;                   // 保底 2×2
+        int aNatural = STEP_H + ROW_GAP                                  // 属性池（标签内联）
+            + (STEP_H + ROW_GAP) * aPresetRows                           // 候选两排
+            + ROW_GAP + (STEP_H + ROW_GAP) + STEP_H                      // 保底两排
+            + ROW_GAP + STEP_H                                           // 默认 / 重置
+            + RESET_HINT_H;                                              // 注脚
+
+        // 两组取「需要得更多」的那个来算行距；当前分组优先（用户看的是这一组）
+        int needH = Math.max(wNatural, aNatural);
+        int extra = availH - needH;
+        advCompact = extra < 0;
+        // 富余均分进行距（上限 +14，再多就显得散了）；不够就压到 2，再不够直接压行距为 0
+        int dynGap;
+        if (extra >= 0) {
+            int slots = wRows + aPresetRows + aFloorRows + 3;   // 各行之间的间隔数
+            dynGap = ROW_GAP + Math.min(14, extra / Math.max(1, slots));
+        } else {
+            dynGap = Math.max(0, ROW_GAP + extra / Math.max(1, wRows + aPresetRows + aFloorRows + 3));
+        }
+
         // —— 世界行为：残渣行 + 四个开关 2×2 ——
-        int worldY = advTop;
         int cxw = advRightX;
-        place(essenceMinus, cxw, worldY + ROW_LABEL_H, PM_W, STEP_H);
+        worldLabelY = advTop;
+        place(essenceMinus, cxw, advTop + wLabH, PM_W, STEP_H);
         cxw += PM_W + 2;
-        place(essenceBox, cxw, worldY + ROW_LABEL_H, BOX_W, STEP_H);
+        place(essenceBox, cxw, advTop + wLabH, BOX_W, STEP_H);
         cxw += BOX_W + 2;
-        place(essencePlus, cxw, worldY + ROW_LABEL_H, PM_W, STEP_H);
-        int boolTop = worldY + ROW_LABEL_H + STEP_H + ROW_GAP;
+        place(essencePlus, cxw, advTop + wLabH, PM_W, STEP_H);
+        boolTopY = advTop + wLabH + STEP_H + dynGap;
         int boolW = (advRightW - 8) / 2;
         for (int e = 0; e < 4; e++) {
             int bx = advRightX + (e % 2) * (boolW + 8);
-            int by = boolTop + (e / 2) * (STEP_H + ROW_GAP);
+            int by = boolTopY + (e / 2) * (STEP_H + dynGap);
             place(advancedBools[e], bx, by, boolW, STEP_H);
         }
-        int worldBottom = boolTop + (STEP_H + ROW_GAP) * 2;
 
-        // —— 属性：属性池 + 候选 3×2 + 保底 2×2 + 默认/重置一行 ——
-        int attrY = advTop;
-        place(attrPoolBox, advRightX, attrY + ROW_LABEL_H, advRightW, STEP_H);
-        int presetTop = attrY + ROW_LABEL_H + STEP_H + ROW_GAP;
+        // —— 属性：属性池（标签在左，同一行）+ 候选 3×2 + 保底 2×2 + 默认/重置 ——
+        //   标签从「上方一行」改成「左侧同排」：省 14px × 3 行，高 GUI scale 下很关键。
+        poolLabelY = advTop;
+        place(attrPoolBox, advRightX + INLINE_LABEL_W, advTop, advRightW - INLINE_LABEL_W, STEP_H);
+        presetTopY = advTop + STEP_H + dynGap;
         int presetW = (advRightW - 2 * ROW_GAP) / 3;
         for (int i = 0; i < PRESETS.length; i++) {
             int bx = advRightX + (i % 3) * (presetW + ROW_GAP);
-            int by = presetTop + (i / 3) * PRESET_ROW_H;
+            int by = presetTopY + (i / 3) * (STEP_H + dynGap);
             place(presetButtons[i], bx, by, presetW, STEP_H);
         }
-        int floorTop = presetTop + PRESET_ROW_H * 2;
-        int floorW = (advRightW - 8) / 2;
+        floorRowY0 = presetTopY + (STEP_H + dynGap) * 2 + ROW_GAP;
+        floorRowY1 = floorRowY0 + STEP_H + dynGap;
+        int floorW = (advRightW - INLINE_LABEL_W - 8) / 2;
         for (int i = 0; i < 4; i++) {
-            int bx = advRightX + (i % 2) * (floorW + 8);
-            int by = floorTop + (i / 2) * FLOOR_ROW_H + ROW_LABEL_H;
+            int bx = advRightX + INLINE_LABEL_W + (i % 2) * (floorW + 8);
+            int by = (i / 2 == 0 ? floorRowY0 : floorRowY1);
             place(floorBoxes[i], bx, by, floorW, STEP_H);
         }
-        int attrBtnY = floorTop + FLOOR_ROW_H * 2;
+        attrBtnRowY = floorRowY1 + STEP_H + ROW_GAP;
         // 重置是危险操作，**缩到半个宽度**，不该和普通按钮一样大（用户要求）
-        place(attrsDefaultButton, advRightX, attrBtnY, floorW, STEP_H);
-        place(resetButton, advRightX + floorW + 8, attrBtnY, floorW, STEP_H);
-        int attrBottom = attrBtnY + STEP_H;
+        place(attrsDefaultButton, advRightX, attrBtnRowY, floorW, STEP_H);
+        place(resetButton, advRightX + floorW + 8, attrBtnRowY, floorW, STEP_H);
+        attrBottomY = attrBtnRowY + STEP_H + RESET_HINT_H;
 
-        // —— 跨分组：调试模式（右栏下方）+ 属性池摘要 ——
-        // 位置跟着**当前分组**的实际底边走：两组高度差很大（属性组多 100px），
-        // 取 max 会让「世界行为」组下方空出一大块，看着像内容没加载完。
-        debugY = (advGroup == ADV_GROUP_WORLD ? worldBottom : attrBottom) + ROW_GAP;
-        // 调试模式**固定宽度**，不撑满（用户：换页时被撑开很难看）
-        place(debugButton, advRightX, debugY, 132, STEP_H);
-
-        // 记录内容总高度，供滚动 clamp
-        // +10 摘要行 +12「需先关闭会话」提示行：两者都在调试模式按钮下方，必须计入可滚高度
-        advContentH = debugY + STEP_H + ROW_GAP + 10 + 12 - advTop;
-        advViewH = contentH;
+        // —— 调试模式：贴版面底部、紧跟「关闭」上方（用户：「放在『关闭』脑门上」）——
+        //   **固定宽度**，不撑满（用户：换页时被撑开很难看）
+        //
+        // 🔴 兜底：高 GUI scale（本机 guiScale=5 实测）时可用高度不够，右栏内容会顶到
+        //   调试模式那一行。此时**让调试模式让位到左栏下方**——左栏只有两个分组按钮、
+        //   下方是大片空地，是这一屏里唯一还有余量的地方。
+        //   判据用「属性组底边」（两组里更高的那个）与贴底位置直接比较，不估算。
+        int leftColBottom = advTop + (ADV_TAB_H + ROW_GAP) * 2 + ROW_GAP;
+        if (attrBottomY > debugY) {
+            debugY = leftColBottom;
+            debugLeftColumn = true;
+        } else {
+            debugLeftColumn = false;
+        }
+        // 落到左栏时必须**收窄到左栏宽度**，否则 132 会压进右栏、盖住属性组的控件
+        int debugX = debugLeftColumn ? advLeftX : advRightX;
+        int debugW = debugLeftColumn ? ADV_LEFT_W : 132;
+        place(debugButton, debugX, debugY, debugW, STEP_H);
     }
 
     /**
@@ -1632,59 +1703,43 @@ public final class PanelScreen extends Screen {
             x, y + CONTROL_H * 6 + 2, LEFT_BOTTOM);
     }
 
+    /**
+     * 高级页的**文字层**（控件本身由 widget 层画）。
+     *
+     * <p>🔴 三处 2026-11-02 用户反馈后的定案：
+     * ①**不再做滚动裁剪**——滚轮已去掉，这里也不需要 scissor；
+     * ②**「本次会话：属性池 …」整行删掉**——只有一行、两条属性就截断，信息价值低于它占的位置；
+     * ③「属性重置需先关闭会话」从「页面全局注释」改成**按钮旁边的注脚**（跟在按钮行正下方），
+     *   用户原话：「应该作为『属性重置为原版』这个按钮的注释，应该放在它旁边」。
+     */
     private void drawAdvanced(GuiGraphicsExtractor g, int left, int pw, int top, int ph, int y) {
         MultibodyNetworking.StatePayload s = MultibodyClient.state();
         if (s == null) {
             return;
         }
-        MultibodyNetworking.GlobalView gv = s.global();
         int x = left + PAD;
-        int avail = pw - PAD * 2;
         int advRightX = x + ADV_LEFT_W + 10;
         int advRightW = left + pw - PAD - advRightX;
-        int advTop = y - scrollOffset;
 
-        // 内容整体上移 scrollOffset；裁剪到内容区，超出的不画（滚轮可滚）
-        int clipTop = y - ROW_LABEL_H;
-        int clipBottom = y + advViewH;
-        g.enableScissor(left + 1, clipTop, left + pw - 1, clipBottom);
-
-        // —— 右栏：按当前分组画说明文字（控件本身由 widget 层画）——
         if (advGroup == ADV_GROUP_WORLD) {
-            label(g, "残渣存在", advRightX, advTop);
+            // 标签与控件同排（残渣行）
+            g.text(this.font, "残渣存在", advRightX, worldLabelY + 6, COLOR_DIM);
         } else {
-            label(g, "属性池", advRightX, advTop);
-            // 四个保底输入框的 label 画在框上方，与 layoutWidgets 的累加顺序一致
-            int presetTop = advTop + ROW_LABEL_H + STEP_H + ROW_GAP;
-            int floorTop = presetTop + PRESET_ROW_H * 2;
-            int floorW = (advRightW - 8) / 2;
+            // 属性池：标签在左、输入框在右（同一行）
+            g.text(this.font, "属性池", advRightX, poolLabelY + 6, COLOR_DIM);
+            // 四个保底的标签同样内联在框左侧，两行各两个
+            int floorW = (advRightW - INLINE_LABEL_W - 8) / 2;
             for (int i = 0; i < 4; i++) {
-                int lx = advRightX + (i % 2) * (floorW + 8);
-                int ly = floorTop + (i / 2) * FLOOR_ROW_H;
+                int lx = advRightX + (i % 2) * (floorW + INLINE_LABEL_W + 8);
+                int ly = (i / 2 == 0 ? floorRowY0 : floorRowY1) + 6;
                 g.text(this.font, FLOOR_NAMES[i], lx, ly, COLOR_DIM);
             }
+            // 重置按钮的注脚：只在真有会话时出现（没会话时它本来就能点，不需要解释）
+            if (s.active()) {
+                g.text(this.font, "需先关闭会话",
+                    advRightX + floorW + 8, attrBtnRowY + STEP_H + 2, 0xFF6A6A76);
+            }
         }
-
-        // 属性池摘要：跨分组，固定跟在调试模式按钮下方
-        int infoY = debugY + STEP_H + ROW_GAP;
-        MultibodyNetworking.SessionConfig sc = s.sessionConfig();
-        String line;
-        if (sc == null) {
-            line = "本次会话：属性池无 · 保底按 config";
-        } else {
-            String attrs = sc.splitAttrs().isEmpty() ? "无" : String.join(", ", sc.splitAttrs());
-            line = "本次会话：属性池 " + attrs + String.format(" · 保底 血%.1f 速%.3f",
-                sc.floorMaxHealth(), sc.floorSpeed());
-        }
-        g.text(this.font, trim(line, avail), x, infoY, COLOR_DIM);
-
-        // 重置的前置条件（有会话时提示）：画在摘要下面一行，
-        // ⚠ 不能画在按钮行正下方——那里是调试模式按钮的位置（同一 advRightX 起）。
-        if (advGroup == ADV_GROUP_ATTR && s.active()) {
-            scopeBadge(g, "属性重置需先关闭会话", x, infoY + 12, LEFT_BOTTOM);
-        }
-
-        g.disableScissor();
     }
 
     private static final int LEFT_BOTTOM = 0;
@@ -1756,22 +1811,15 @@ public final class PanelScreen extends Screen {
     }
 
     /**
-     * 鼠标滚轮：只有高级页内容超出可视区时才滚。
+     * 🔴 **高级页不再滚动**（用户 2026-11-02 实测反馈「这个滚动怪怪的」）。
      *
-     * <p>用户 2026-11-01：「即使真的超出了现在的高度，让玩家能用鼠标滚轮滚动就行」。
-     * 其他两页内容固定，不参与滚动。
+     * <p>原版 {@code Screen} 没有滚动容器，自己拿 scissor 裁一个「假滚动」的代价是：
+     * 滚了之后不知道自己在哪、一半控件被裁掉、滚到边界还停不住——比内容溢出更难用。
+     * 改为**贴底布局**（见 {@link #layoutWidgets()}）：控件在可用高度内等距摊开，
+     * 装不下就压行距，再装不下让调试模式按钮让位，「关闭」永远在最下面可点。
+     *
+     * <p>所以这里**不覆写** {@code mouseScrolled}，交回原版默认（什么都不做）。
      */
-    @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (tab == TAB_ADV) {
-            int maxScroll = Math.max(0, advContentH - advViewH);
-            if (maxScroll > 0) {
-                scrollOffset = Math.clamp(scrollOffset - (int) Math.round(scrollY * 12), 0, maxScroll);
-                return true;
-            }
-        }
-        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
-    }
 
     @Override
     public void onClose() {
