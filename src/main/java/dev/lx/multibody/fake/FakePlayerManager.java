@@ -49,6 +49,11 @@ import java.util.UUID;
 public final class FakePlayerManager {
     /** 全部分身，tick 驱动用 */
     private static final List<FakeEntry> ALL = new ArrayList<>();
+
+    /** 当前全部假人（只读快照）。面板要按实体反查"第几号假人"用它。 */
+    public static List<FakeEntry> all() {
+        return List.copyOf(ALL);
+    }
     /** 假人 UUID 集（isFake 判定用：进度屏蔽 / 存盘豁免等） */
     private static final Set<UUID> FAKE_UUIDS = new HashSet<>();
     /** 临时放开存盘的假人（只用于会话挂起：那一刻我们要它们的 playerdata 落盘） */

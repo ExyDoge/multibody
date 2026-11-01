@@ -493,7 +493,10 @@ public final class PanelScreen extends Screen {
      * 而且纵向空间更贵。± 按钮保留做微调，输入框负责"一下跳到某个值"。
      */
     private EditBox numberBox(int min, int max, java.util.function.IntConsumer onCommit) {
-        EditBox box = new EditBox(this.font, 0, 0, VAL_W, STEP_H, Component.literal(""));
+        // 🔴 必须走 addRenderableWidget：new 出来的 EditBox 不会自己进渲染/事件链，
+        //   不注册的话它既不画也不接收点击（用户实测「数字直接不显示了」）。
+        EditBox box = addRenderableWidget(
+            new EditBox(this.font, 0, 0, BOX_W, STEP_H, Component.literal("")));
         box.setMaxLength(4);
         // ⚠ 26.3 的 EditBox **没有 setFilter**（只有 addFormatter，那是改"怎么显示"不是"能不能输入"）。
         //   非数字校验只能放在 responder 里：解析失败的半成品直接不提交。
@@ -842,8 +845,13 @@ public final class PanelScreen extends Screen {
         g.fill(left, top, left + pw, top + ph, COLOR_BG);
         g.outline(left, top, pw, ph, COLOR_BORDER);
 
-        // 选中态由 TabButton 的 tab_selected sprite 表达，这里不再额外画下划线
+        // 页签底部的分隔线：原版创造模式物品栏的页签下方就有这么一条，
+        // 它把「页签栏」和「内容区」在视觉上切开，不然两者贴在一起显得糊。
         int tabY = top + PAD;
+        int innerW = pw - PAD * 2;
+        int sepY = tabY + TAB_H + 4;
+        // 只画在未被选中页签覆盖的范围里（选中页签自己会盖住线，形成"标签连着内容"的观感）
+        g.fill(left + PAD, sepY, left + pw - PAD, sepY + 1, COLOR_BORDER);
 
         int contentTop = tabY + TAB_H + 10;
         switch (tab) {

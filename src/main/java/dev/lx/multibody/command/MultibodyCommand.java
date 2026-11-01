@@ -186,6 +186,24 @@ public final class MultibodyCommand {
         }
     }
 
+    /**
+     * 命令回执的出口。
+     *
+     * <p>为什么需要：面板上的每个旋钮都转成命令，命令会往聊天栏回一句「切换周期：固定 78s（已生效）」。
+     * 点几下就刷屏（用户实测截图里满屏都是）。
+     *
+     * <p>规则：**玩家手打命令 → 一定回应**（他要知道成没成）；
+     * **面板触发的 → 只在调试模式回应**（面板本身已经把结果显示在界面上了）。
+     * 判据是命令源是不是玩家自己敲的——用 {@code ctx.getSource().getPlayer()} 拿不到这个信息，
+     * 所以改用「命令是否由面板发出」这个显式标记（由 MultibodyServerNet 设置）。
+     */
+    private static void feedback(CommandContext<CommandSourceStack> ctx, String text) {
+        if (dev.lx.multibody.command.FeedbackGate.silentForPanel()) {
+            return;
+        }
+        ctx.getSource().sendSuccess(() -> Component.literal(text), false);
+    }
+
     private static int intervalFixed(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         int seconds = IntegerArgumentType.getInteger(ctx, "seconds");
@@ -196,8 +214,7 @@ public final class MultibodyCommand {
         }
         MultibodySettings.putInterval(ctx.getSource().getServer(), player.getUUID(), mode);
         final boolean applied = session != null;
-        ctx.getSource().sendSuccess(() -> Component.literal(
-            "切换周期：" + mode.describe() + (applied ? "（已生效）" : "（已保存，enable 时生效）")), false);
+        feedback(ctx, "切换周期：" + mode.describe() + (applied ? "（已生效）" : "（已保存，enable 时生效）"));
         return 1;
     }
 
@@ -216,8 +233,7 @@ public final class MultibodyCommand {
         }
         MultibodySettings.putInterval(ctx.getSource().getServer(), player.getUUID(), mode);
         final boolean applied = session != null;
-        ctx.getSource().sendSuccess(() -> Component.literal(
-            "切换周期：" + mode.describe() + (applied ? "（已生效）" : "（已保存，enable 时生效）")), false);
+        feedback(ctx, "切换周期：" + mode.describe() + (applied ? "（已生效）" : "（已保存，enable 时生效）"));
         return 1;
     }
 
@@ -307,9 +323,8 @@ public final class MultibodyCommand {
         }
         MultibodySettings.putRevive(ctx.getSource().getServer(), player.getUUID(), flag);
         final boolean applied = session != null;
-        ctx.getSource().sendSuccess(() -> Component.literal(
-            "死亡路线：" + (flag ? "复活（轮到它时在存档点回归）" : "阵亡（掉落属性残渣，可拾取继承一半）")
-                + (applied ? "（已生效，仅影响后续死亡）" : "（已保存，enable 时生效）")), false);
+        feedback(ctx, "死亡路线：" + (flag ? "复活（轮到它时在存档点回归）" : "阵亡（掉落属性残渣，可拾取继承一半）")
+            + (applied ? "（已生效，仅影响后续死亡）" : "（已保存，enable 时生效）"));
         return 1;
     }
 
@@ -326,9 +341,9 @@ public final class MultibodyCommand {
         }
         MultibodySettings.putDamagePull(ctx.getSource().getServer(), player.getUUID(), flag);
         final boolean applied = session != null;
-        ctx.getSource().sendSuccess(() -> Component.literal(
-            (flag ? "受伤救场：开（闲置分身被攻击时把控制权拽过去）" : "受伤救场：关（被攻击不切视角，照常在计时器到点时轮转）")
-                + (applied ? "（已生效）" : "（已保存，enable 时生效）")), false);
+        feedback(ctx, (flag ? "受伤救场：开（闲置分身被攻击时把控制权拽过去）"
+            : "受伤救场：关（被攻击不切视角，照常在计时器到点时轮转）")
+            + (applied ? "（已生效）" : "（已保存，enable 时生效）"));
         return 1;
     }
 

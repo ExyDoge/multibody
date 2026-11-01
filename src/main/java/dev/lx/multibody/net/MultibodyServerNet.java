@@ -41,7 +41,20 @@ public final class MultibodyServerNet {
             return;
         }
         try {
-            switch (payload.action()) {
+            // 面板触发的命令一律静音回执（面板已经把结果显示在界面上了，聊天栏再刷一遍是噪音）
+            dev.lx.multibody.command.FeedbackGate.runSilenced(() -> dispatch(player, server, payload));
+        } catch (Throwable t) {
+            Multibody.LOGGER.error("[multibody] panel action {} failed", payload.action(), t);
+        }
+        // 开关类动作**强制发一次**：它们改的是"下次 enable 才生效"的存档值，
+        // 快照里除了这两个布尔没别的变化，内容去重会把整包吞掉（1.8.0 实测：按钮文字不动）。
+        LAST.remove(player.getUUID());
+        push(player);
+    }
+
+    private static void dispatch(ServerPlayer player, MinecraftServer server,
+                                 MultibodyNetworking.ActionPayload payload) {
+        switch (payload.action()) {
                 case MultibodyNetworking.ActionPayload.ACTION_SWITCH -> {
                     MultibodySession session = MultibodySessions.get(player.getUUID());
                     if (session != null) {
@@ -103,15 +116,8 @@ public final class MultibodyServerNet {
                         DEBUG_HUD.remove(player.getUUID());
                     }
                 }
-                default -> { /* REFRESH 与未知动作：只回推状态 */ }
-            }
-        } catch (Throwable t) {
-            Multibody.LOGGER.error("[multibody] panel action {} failed", payload.action(), t);
+            default -> { /* REFRESH 与未知动作：只回推状态 */ }
         }
-        // 开关类动作**强制发一次**：它们改的是"下次 enable 才生效"的存档值，
-        // 快照里除了这两个布尔没别的变化，内容去重会把整包吞掉（1.8.0 实测：按钮文字不动）。
-        LAST.remove(player.getUUID());
-        push(player);
     }
 
     private static int currentGlobalInt(dev.lx.multibody.MultibodyConfig cfg, int keyId) {
@@ -196,14 +202,40 @@ public final class MultibodyServerNet {
      * 但它当前携带的是**哪一份灵魂**取决于 cursor。所以：self 实体永远是 slot 0，
      * 而"现在轮到谁"由 {@code cursor} 决定，面板只负责把 self 标出来。
      */
-    private static MultibodyNetworking.BodyView viewOf(int slot, ServerPlayer body, boolean isSelfSlot) {
-        return new MultibodyNetworking.BodyView(slot, body.getGameProfile().name(),
+    /**
+     * 造一条身体视图。
+     *
+     * <p>🔴 **名字跟实体走，位置才是交换的**（用户 2026-11-01 明确指出）：
+     * 换身是「真身与某具假人互换状态」，所以列表里应该是**两个标签互换位置**，
+     * 而不是位置 0 永远写「你」——那会出现两个「你」。
+     *
+     * <pre>
+     * 初始：  你   m1   m2   m3
+     * 切一次：m1   你   m2   m3      ← 前后两格的名字对调
+     * </pre>
+     *
+     * <p>所以 label 由「这个实体本身是谁」决定：真身 → 你；假人 → m{它的原始槽位}。
+     * {@code slot} 只用来排序，不进标签。
+     */
+    private static MultibodyNetworking.BodyView viewOf(int slot, ServerPlayer body, boolean isSelfBody) {
+        String label = isSelfBody ? "你" : "m" + slaveSlotOf(body);
+        return new MultibodyNetworking.BodyView(slot, label,
             body.getHealth(), body.getMaxHealth(),
             body.getFoodData().getFoodLevel(), MultibodyHunger.capOf(body),
             attrOf(body, Attributes.MOVEMENT_SPEED),
             attrOf(body, Attributes.BLOCK_INTERACTION_RANGE),
             attrOf(body, Attributes.ENTITY_INTERACTION_RANGE),
-            (float) MultibodyCapacity.capOf(body), false, isSelfSlot);
+            (float) MultibodyCapacity.capOf(body), false, isSelfBody);
+    }
+
+    /** 假人实体自己的原始编号（它的 UUID 派生槽位，换身不会变） */
+    private static int slaveSlotOf(ServerPlayer body) {
+        for (FakePlayerManager.FakeEntry e : FakePlayerManager.all()) {
+            if (e.player().getUUID().equals(body.getUUID())) {
+                return e.slot();
+            }
+        }
+        return 0;
     }
 
     private static float attrOf(ServerPlayer body, net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> a) {
