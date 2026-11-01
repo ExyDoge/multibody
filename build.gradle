@@ -2,7 +2,25 @@ plugins {
     id 'fabric-loom' version '1.18.2'
 }
 
-version = project.mod_version
+// ---- 版本号拼装 ----
+// <base>[-<channel>.<build>]+<mc>；build 取 git 提交数（不手工维护）。
+// 没有 git（下载 zip / CI 浅克隆）时退回 0，构建不会失败。
+def gitBuildNumber = {
+    try {
+        def proc = ['git', 'rev-list', '--count', 'HEAD'].execute(null, projectDir)
+        def ok = proc.waitFor() == 0
+        def out = proc.in.text.trim()
+        return (ok && out) ? out : "0"
+    } catch (Exception ignored) {
+        return "0"
+    }
+}
+def vBase = (project.findProperty('mod_version_base') ?: '0.0.0').toString()
+def vChannel = (project.findProperty('mod_version_channel') ?: 'dev').toString()
+def vSuffix = (vChannel == 'release') ? '' : '-' + vChannel + '.' + gitBuildNumber()
+version = vBase + vSuffix + '+' + project.minecraft_version
+logger.lifecycle('multibody version: ' + version)
+
 group = project.maven_group
 
 base {

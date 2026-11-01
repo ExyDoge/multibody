@@ -20,30 +20,49 @@
 |---|---|---|
 | 目标 MC | **26.3**（实例 `D:\.minecraft\versions\26.3-Fabric 0.19.5`） | mod-dev-env.md |
 | Java | **25**（java-runtime-epsilon） | 同上 |
-| Gradle | **9.7.0**（解压版 `scratch\gradle-9.7.0`，无 wrapper） | flashback-ext 现役 |
+| Gradle | **9.7.0**（**已带 wrapper**，`./gradlew` 可独立构建） | 2026-11-01 补 |
 | Loom | **1.18.2** + `noIntermediateMappings()` + stub tiny mappings | 同上，已实测 |
 | Mappings | 无（26.1+ 原版未混淆，mojmap 名直写） | 同上 |
 | Loader / Fabric API | 0.19.5 / 0.165.0+26.3 | 实例 mods |
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.8.13+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
+### 版本号（2026-11-01 定）
+
+```text
+<base>[-<channel>.<build>]+<minecraft_version>
+  1.9.0-dev.56+26.3      调试版：build = git 提交数，自动递增，**不手工 bump**
+  1.9.0-beta.1+26.3      给外部测试：channel 改 beta
+  1.9.0+26.3             正式发布：channel 改 release（无后缀）
+```
+
+- 旋钮在 `gradle.properties` 的 `mod_version_base` / `mod_version_channel`；**只有这两项要手工改**。
+- 实测确认（用 `fabric-loader` 的 `SemanticVersion` 跑的）：预发布后缀合法，且 **预发布 < 正式版**
+  （`1.9.0-alpha.1 < 1.9.0` 返回 true），所以依赖解析不会被这些后缀弄乱。
+- **判准：开发版不占用"对外有意义"的版本号**。以前一天从 1.8.1 跳到 1.8.13，既是版本号通胀，
+  也让外面的人分不清哪个是稳定版。
 
 ## 构建命令（同 flashback-ext 模式）
 
 ```bash
+# 本机（有预置 gradle-home 缓存，最快）
 export JAVA_HOME="C:/Users/lx/AppData/Roaming/.minecraft/runtime/java-runtime-epsilon"
 export GRADLE_USER_HOME="E:/edesktop/Documents/dsh/scratch/gradle-home"
-"E:/edesktop/Documents/dsh/scratch/gradle-9.7.0/bin/gradle" build
-# 产物：build/libs/multibody-0.1.0+26.3.jar
+./gradlew build            # 或 scratch/gradle-9.7.0/bin/gradle build
+
+# 别人 clone 下来：只需 ./gradlew build（wrapper 会自己下分发）
+# 产物：build/libs/multibody-<version>+26.3.jar
 ```
+
+⚠️ 首次构建要下 150 MB 分发。本机若卡在 `Timeout waiting for exclusive access to ...gradle-9.7.0-bin.zip`，
+把分发包手动放到 `$GRADLE_USER_HOME/wrapper/dists/gradle-9.7.0-bin/<hash>/` 下即可。
 
 ## 调试协议（同 flashback-ext：AI 编译，用户拷 jar，AI 读日志）
 
 1. AI 构建 → 用户拷 `build\libs\multibody-*.jar` 进 26.3 实例 mods → 启动游戏进世界
 2. 用户报告现象；**AI 直接读 `D:\.minecraft\versions\26.3-Fabric 0.19.5\logs\latest.log`**
    （沙箱外只读）定位崩溃 / mixin 失败
-3. 每轮改动 bump `mod_version`
+3. 版本号自动取 git 提交数，**不用手工 bump**（见「版本号」一节）
 
 ## 关键源码事实（2026-10-24 对 26.3 jar javap + genSources 实证，勿重查）
 
