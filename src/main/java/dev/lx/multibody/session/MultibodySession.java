@@ -826,11 +826,15 @@ public final class MultibodySession {
         //   我们再补发 SetEntityMotionPacket 只能算"事后找补"，一旦两条包之间
         //   客户端跑了一帧预测，击退就彻底没了（用户实测：1.8.8 完全没击退）。
         //   → 直接把速度塞进传送包本身，不给依赖包序的机会。
-        Vec3 velB0 = b.getDeltaMovement();
-        Multibody.LOGGER.info("[multibody] SWAP-DIAG before: selfVel={} targetVel={}",
-            a.getDeltaMovement(), velB0);
+        // ★ 速度快照必须在**任何位置同步之前**取。
+        //   下面两处同步都会把速度清零：带速度的 teleport 会把 a 设成 b 的速度，
+        //   而 syncPositionAfterSnap 内部用 5 参 teleport（= PositionMoveRotation(pos, Vec3.ZERO)）
+        //   会把 b 清成 0。中途重新读 b.getDeltaMovement() 只会读到 0——
+        //   1.8.10 的日志实测：击退速度 (-1.6, 0.46, 0.017) 到第 836 行就被抹平了。
+        Vec3 snapVelA = a.getDeltaMovement();
+        Vec3 snapVelB = b.getDeltaMovement();
         a.connection.teleport(new net.minecraft.world.entity.PositionMoveRotation(
-            new Vec3(b.getX(), b.getY(), b.getZ()), velB0, b.getYRot(), b.getXRot()),
+            new Vec3(b.getX(), b.getY(), b.getZ()), snapVelB, b.getYRot(), b.getXRot()),
             java.util.Set.of());
         b.absSnapTo(ax, ay, az, aYaw, aPitch);
         // 假人一侧：丢掉滞留传送包并重置校验基准。
@@ -881,11 +885,9 @@ public final class MultibodySession {
         double fallA = a.fallDistance, fallB = b.fallDistance;
         a.fallDistance = fallB;
         b.fallDistance = fallA;
-        Vec3 velA = a.getDeltaMovement(), velB = b.getDeltaMovement();
-        a.setDeltaMovement(velB);
-        b.setDeltaMovement(velA);
-        Multibody.LOGGER.info("[multibody] SWAP-DIAG after: selfVel={} targetVel={}",
-            a.getDeltaMovement(), b.getDeltaMovement());
+        // ★ 用开头那份快照，不重新读：位置同步已经把两侧的速度都动过了
+        a.setDeltaMovement(snapVelB);
+        b.setDeltaMovement(snapVelA);
 
         // 经验（26.3 三个字段全 public）
         int lvlA = a.experienceLevel, lvlB = b.experienceLevel;
@@ -925,15 +927,9 @@ public final class MultibodySession {
 
         // 速度互换后给真身发运动同步包（原版击退同款机制）——
         // 没有它，客户端感知不到换身继承的击退/下落动量（0.7.5 实测：击飞体感丢失）
-        if (velB.lengthSqr() > 1.0E-8) {
+        if (snapVelB.lengthSqr() > 1.0E-8) {
             a.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(a));
-            // ⚠ 1.8.4 实测 D5「冲击弓射分身，击退不继承」：上面那个包对**近战**够用，
-            //   对**投射物**不够。差别在时序——箭的 doKnockback 发生在 hurt() 之后（AFTER_DAMAGE
-            //   已经触发、pendingPull 已经挂上），到 END_SERVER_TICK 才换身，中间那具假人自己
-            //   跑了一次 doTick：travel() 已经把击退速度吃进位移里，剩下的残速才被换过来。
-            //   于是玩家看到的是"整段位移已经发生在那具身体身上"，像没被击退。
-            //   这里只做一件确定性正确的事：标记 needsSync 让 tracker 下一 tick 重发一次运动，
-            //   避免基线被换身重置后丢掉这一帧。真正的"力道"要等实测再定，不臆造。
+            // 标记 needsSync 让 tracker 下一 tick 再重发一次运动（兜底；主通道是上面那个带速度的传送包）
             a.needsSync = true;
         }
 
