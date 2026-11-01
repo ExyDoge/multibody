@@ -84,8 +84,6 @@ public final class PanelScreen extends Screen {
     private static final int TAB_PLAY = 1;
     private static final int TAB_ADV = 2;
     private int tab = TAB_STATUS;
-    /** 内容区上下的留白（由 geometry 算出，让内容在卡片内垂直居中） */
-    private int contentPad = 10;
     /** 一行临时提示（操作被拒绝时的原因）。下次成功操作自动清空 */
     private String banner;
 
@@ -104,6 +102,22 @@ public final class PanelScreen extends Screen {
     private static final int INLINE_LABEL_W = 46;
     /** 「需先关闭会话」注释行高度（跟在「属性重置」按钮下方） */
     private static final int RESET_HINT_H = 11;
+    /**
+     * 紧凑档的控件高度。
+     *
+     * <p>🔴 高 GUI scale 下（用户实测 2560x1440 + guiScale=6 → 逻辑高度只有 240）
+     * 标准 20px 的行高根本排不下：属性组自然高度 ≈167，可用只有 ≈118，溢出 49px，
+     * 表现就是「恢复默认」和「关闭」叠在一起。此时把行高降到 14、行距降到 2，
+     * 属性组降到 ≈94，就装得下了。14px 仍放得下 9px 的汉字，可读性没丢。
+     *
+     * <p>**判准：空间不足时先压「行高」，不要只压「行距」**——行距压到 0 也省不出
+     * 20px×6 的空间，而控件本身才是大头。
+     */
+    private static final int COMPACT_STEP_H = 14;
+    /** 紧凑档行距 */
+    private static final int COMPACT_GAP = 2;
+    /** 紧凑档玩法页行高（标准是 CONTROL_H=26） */
+    private static final int COMPACT_CONTROL_H = 19;
     /** 当前右栏显示哪一组 */
     private int advGroup = ADV_GROUP_WORLD;
     /** 高级页右栏顶边（layout 时算，绘制共用） */
@@ -133,6 +147,30 @@ public final class PanelScreen extends Screen {
     private boolean advCompact;
     /** 调试模式按钮是否被挤到了左栏下方（高 GUI scale 时的兜底位置） */
     private boolean debugLeftColumn;
+    /** 高级页本帧实际使用的行高 / 行距（标准档 STEP_H/ROW_GAP，紧凑档 COMPACT_STEP_H/COMPACT_GAP） */
+    private int advStepH = STEP_H;
+    private int advGap = ROW_GAP;
+    /**
+     * 整块面板是否处于紧凑档（高 GUI scale 时逻辑分辨率装不下标准尺寸）。
+     *
+     * <p>🔴 这不是「高级页自己的事」：{@link #layoutWidgets()} 里三页共用同一块卡片高度，
+     * 只要卡片被压小，**玩法页的 6 行 × CONTROL_H 也一样会溢出**（只是用户先看到的是高级页）。
+     * 所以紧凑档是**面板级**的开关，玩法页与高级页一起降级。
+     */
+    private boolean compactUi;
+    /** 本帧玩法页的行高（标准 CONTROL_H / 紧凑 COMPACT_CONTROL_H） */
+    private int uiRowH = CONTROL_H;
+    /** 本帧玩法页控件的按钮高度 */
+    private int uiStepH = STEP_H;
+    /**
+     * 本帧的面板留白参数。紧凑档会一起缩小——**卡片边框本身也占高度**，
+     * 高 GUI scale 下光压内容还不够（实测差 17px，全在边框里）。
+     */
+    private int padV = PAD;
+    private int cPadV = 8;
+    private int titleHV = 14;
+    private int tabGapV = 8;
+    private int btnGapV = 10;
 
     // —— 页签按钮 ——
     private final Button[] tabButtons = new Button[3];
@@ -310,16 +348,23 @@ public final class PanelScreen extends Screen {
 
         int contentH = Math.max(Math.max(statusH, playH), advH);
 
-        contentPad = 8;
         // 高度 = 页签栏 + 内容 + 关闭按钮（紧跟内容，不再沉底）
-        int ph = PAD + 14 + TAB_H + 8 + contentH + contentPad + BTN_H + 10 + PAD;
-        // 🔴 屏幕装不下时**压回屏幕内**，不要让它顶出下边界（关闭按钮会跑到屏幕外）。
-        //   压小之后 layoutWidgets 里重算的 contentH 随之变小 → advViewH < advContentH
-        //   → 高级页自动进入滚轮滚动分支（mouseScrolled 已有实现）。
-        //   高 GUI scale（本机 guiScale=4）下逻辑分辨率很小，这一条是必需的。
+        // ⚠ 这里用**标准档**的 chrome 算「理想高度」；实际档位由 layoutWidgets 的
+        //   resolveTier 决定，它会在装不下时把 chrome 与内容一起收。
+        // ⚠ 必须与 layoutWidgets 的 contentH 公式**逐项相同**（标准档参数）：
+        //   padV=PAD / titleHV=14 / tabGapV=8 / cPadV=8 / btnGapV=10
+        int ph = PAD + 14 + TAB_H + 8 + contentH + 8 + BTN_H + 10 + PAD;
+
+        // 🔴 屏幕装不下时**压回屏幕内**（关闭按钮不许跑到屏幕外）。
+        //   高 GUI scale（用户实测 2560x1440 + guiScale=6 → 逻辑高度仅 240）下这是常态。
+        //
+        //   ⚠ 这里只负责把**外框**压进屏幕；内容怎么降级由 {@link #layoutWidgets()}
+        //     的档位求解器负责（它会按最终 contentH 反推行高/行距）。
+        //     早期版本在这里预判「紧凑版内容高度」再定 ph，结果预判与实际布局漂移，
+        //     表现为「判定装得下、实际叠一起」——**一处算两遍就一定会漂**。
         int maxPh = this.height - 12;
         if (ph > maxPh) {
-            ph = Math.max(160, maxPh);
+            ph = Math.max(140, maxPh);
         }
         int pw = Math.min(PANEL_W, Math.max(260, this.width - 30));
         int left = (this.width - pw) / 2;
@@ -1129,6 +1174,60 @@ public final class PanelScreen extends Screen {
     // ==================================================================
 
     /**
+     * **面板级档位求解**：内容按标准尺寸排不下时，整块面板切到紧凑档。
+     *
+     * <p>🔴 为什么必须是面板级：三页共用同一块卡片高度（用户要求「切页签时卡片不跳」），
+     * 卡片被屏幕压小时，**每一页都会溢出**，不只是用户先注意到的那一页。
+     * 早期只在高级页内部降级，结果 guiScale=6 时「恢复默认」和「关闭」叠在一起——
+     * 因为「关闭」是按状态页/玩法页的高度算的，而高级页自己排不下。
+     *
+     * <p>求解顺序：标准尺寸 → 紧凑尺寸 → 紧凑 + 压缩面板内边距。取**第一个装得下的**。
+     * 三页高度在同一个函数里算，谁最高谁决定档位。
+     */
+    private void resolveTier(int ph) {
+        for (int tier = 0; tier < 2; tier++) {
+            boolean compact = tier == 1;
+            int rowH = compact ? COMPACT_CONTROL_H : CONTROL_H;
+            int stepH = compact ? COMPACT_STEP_H : STEP_H;
+            int gapH = compact ? COMPACT_GAP : ROW_GAP;
+
+            MultibodyNetworking.StatePayload s = MultibodyClient.state();
+            boolean active = s != null && s.active();
+            int bodyRows = active ? s.bodies().size() : 1;
+
+            int statusH = 13 + 14 + bodyRows * ROW_H + 8;
+            int playH = 6 * rowH + 14;
+            int advH = Math.max(
+                ROW_LABEL_H + stepH + gapH + (stepH + gapH) * 2,
+                stepH + gapH + (stepH + gapH) * 5 + RESET_HINT_H)
+                + gapH + stepH + 12;
+            int contentH = Math.max(Math.max(statusH, playH), advH);
+
+            // 卡片自身占的高度：上下留白 + 标题 + 页签间距 + 关闭按钮 + 与内容的间距
+            // 紧凑档把这几项也一起收（实测高 GUI scale 下光压内容还差 17px，全在边框里）
+            int pad = compact ? 8 : PAD;
+            int cpad = compact ? 5 : 8;
+            int titleH = compact ? 12 : 14;
+            int tabGap = compact ? 6 : 8;
+            int btnGap = compact ? 6 : 10;
+            int need = pad + titleH + TAB_H + tabGap + contentH + cpad + BTN_H + btnGap + pad;
+            if (need <= ph || tier == 1) {
+                compactUi = compact;
+                padV = pad;
+                cPadV = cpad;
+                titleHV = titleH;
+                tabGapV = tabGap;
+                btnGapV = btnGap;
+                uiRowH = rowH;
+                uiStepH = stepH;
+                advStepH = stepH;
+                advGap = gapH;
+                return;
+            }
+        }
+    }
+
+    /**
      * 按当前几何摆好 widget。
      * ⚠ 必须能被 {@link #onState()} 再调一次：{@code init()} 跑的时候状态快照往往还没到
      * （空态卡片矮），等状态到货卡片变高，按钮若停在旧位置就会飘到卡片外面。
@@ -1139,18 +1238,21 @@ public final class PanelScreen extends Screen {
         int inner = pw - PAD * 2;
         int gap = 4;
 
+        // 🔴 先定档位，再排版：所有页共用同一块卡片高度，必须一起决定用标准还是紧凑尺寸。
+        resolveTier(ph);
+
         // 页签
         int tabW = (inner - gap * 2) / 3;
-        int tabY = top + PAD;
+        int tabY = top + padV;
         for (int i = 0; i < 3; i++) {
             place(tabButtons[i], left + PAD + (tabW + gap) * i, tabY, tabW, TAB_H);
         }
 
-        int contentTop = tabY + TAB_H + contentPad;
+        int contentTop = tabY + TAB_H + cPadV;
         // 🔴 关闭按钮**紧跟内容**，不再用 top+ph-BTN_H 沉底——否则短页会在底部留一大片空白。
         //   内容高度由 geometry() 算好，这里直接接上去。
-        int contentH = ph - (PAD + 14 + TAB_H + 8 + contentPad + BTN_H + 10 + PAD);
-        int closeY = contentTop + contentH + contentPad;
+        int contentH = ph - (padV + titleHV + TAB_H + tabGapV + cPadV + BTN_H + btnGapV + padV);
+        int closeY = contentTop + contentH + cPadV;
         place(closeButton, left + PAD + (inner - 84) / 2, closeY, 84, BTN_H);
 
         // ——— 状态页：三个等宽按钮（在身体列表下方，同样不沉底）———
@@ -1169,48 +1271,48 @@ public final class PanelScreen extends Screen {
         int rightEdge = left + pw - PAD;
 
         // 第 1 行：周期模式（固定 / 随机）
-        place(intervalFixedButton, x0, y, SEG_W, STEP_H);
-        place(intervalRandomButton, x0 + SEG_W + GAP, y, SEG_W, STEP_H);
-        y += CONTROL_H;
+        place(intervalFixedButton, x0, y, SEG_W, uiStepH);
+        place(intervalRandomButton, x0 + SEG_W + GAP, y, SEG_W, uiStepH);
+        y += uiRowH;
 
         // 第 2 行：间隔 [−] [输入框] [+]  ～  [−] [输入框] [+]
         int cx = x0;
-        place(intervalMinus, cx, y, PM_W, STEP_H);
+        place(intervalMinus, cx, y, PM_W, uiStepH);
         cx += PM_W + 2;
-        place(intervalMinBox, cx, y, BOX_W, STEP_H);
+        place(intervalMinBox, cx, y, BOX_W, uiStepH);
         cx += BOX_W + 2;
-        place(intervalPlus, cx, y, PM_W, STEP_H);
+        place(intervalPlus, cx, y, PM_W, uiStepH);
         cx += PM_W + 8;
         intervalSepX = cx;
         cx += 12;
-        place(intervalMaxMinus, cx, y, PM_W, STEP_H);
+        place(intervalMaxMinus, cx, y, PM_W, uiStepH);
         cx += PM_W + 2;
-        place(intervalMaxBox, cx, y, BOX_W, STEP_H);
+        place(intervalMaxBox, cx, y, BOX_W, uiStepH);
         cx += BOX_W + 2;
-        place(intervalMaxPlus, cx, y, PM_W, STEP_H);
-        y += CONTROL_H;
+        place(intervalMaxPlus, cx, y, PM_W, uiStepH);
+        y += uiRowH;
 
         // 第 3~5 行：三组分段按钮
-        place(orderTurnButton, x0, y, SEG_W, STEP_H);
-        place(orderRandomButton, x0 + SEG_W + GAP, y, SEG_W, STEP_H);
-        y += CONTROL_H;
-        place(reviveOnButton, x0, y, SEG_W, STEP_H);
-        place(reviveOffButton, x0 + SEG_W + GAP, y, SEG_W, STEP_H);
-        y += CONTROL_H;
-        place(pullOnButton, x0, y, SEG_W, STEP_H);
-        place(pullOffButton, x0 + SEG_W + GAP, y, SEG_W, STEP_H);
-        y += CONTROL_H;
+        place(orderTurnButton, x0, y, SEG_W, uiStepH);
+        place(orderRandomButton, x0 + SEG_W + GAP, y, SEG_W, uiStepH);
+        y += uiRowH;
+        place(reviveOnButton, x0, y, SEG_W, uiStepH);
+        place(reviveOffButton, x0 + SEG_W + GAP, y, SEG_W, uiStepH);
+        y += uiRowH;
+        place(pullOnButton, x0, y, SEG_W, uiStepH);
+        place(pullOffButton, x0 + SEG_W + GAP, y, SEG_W, uiStepH);
+        y += uiRowH;
 
         // 第 6 行：冷却 + 预警（两组，各占一半）
         int half = (rightEdge - x0 - 8) / 2;
         int a = x0;
-        place(suppressMinus, a, y, PM_W, STEP_H);
-        place(suppressBox, a + PM_W + 2, y, BOX_W, STEP_H);
-        place(suppressPlus, a + PM_W + 2 + BOX_W + 2, y, PM_W, STEP_H);
+        place(suppressMinus, a, y, PM_W, uiStepH);
+        place(suppressBox, a + PM_W + 2, y, BOX_W, uiStepH);
+        place(suppressPlus, a + PM_W + 2 + BOX_W + 2, y, PM_W, uiStepH);
         int b = x0 + half + 8;
-        place(warnMinus, b, y, PM_W, STEP_H);
-        place(warnBox, b + PM_W + 2, y, BOX_W, STEP_H);
-        place(warnPlus, b + PM_W + 2 + BOX_W + 2, y, PM_W, STEP_H);
+        place(warnMinus, b, y, PM_W, uiStepH);
+        place(warnBox, b + PM_W + 2, y, BOX_W, uiStepH);
+        place(warnPlus, b + PM_W + 2 + BOX_W + 2, y, PM_W, uiStepH);
 
         // ——— 高级页：双栏（左栏选分组，右栏出控件）———
         // 用户原话：「回退回双栏的结构，但是把子页的内容放进去」。
@@ -1235,81 +1337,76 @@ public final class PanelScreen extends Screen {
         place(advAttrTab, advLeftX, advTop + ADV_TAB_H + ROW_GAP, ADV_LEFT_W, ADV_TAB_H);
 
         // —— 可用高度：从 advTop 到「关闭」按钮上沿 ——
-        //   关闭按钮在 closeY，留 6px 呼吸 + 调试模式那一行（STEP_H）+ 6px
+        //   关闭按钮在 closeY，留 6px 呼吸 + 调试模式那一行 + 6px
         int closeTop = closeY;
-        int debugH = STEP_H;
-        int availH = Math.max(80, closeTop - 6 - debugH - 6 - advTop);
+
+        // 🔴 高级页不再自己决定「用哪一档」——档位由 {@link #resolveTier()} 按**整块卡片**
+        //   求解后放在 advStepH / advGap / uiRowH 里（三页共用一块高度，必须一起降级）。
+        int stepH = advStepH;
+        int gap0 = advGap;
+        int availH = Math.max(40, closeTop - 6 - stepH - 6 - advTop);
         debugY = advTop + availH + 6;
 
-        // —— 各组的「自然高度」（行距用标准值）与「最小高度」（行距压到 2）——
-        //   自然高度 = 内容本身需要的；可用高度比它多 → 把富余均分进行距。
-        int wLabH = ROW_LABEL_H;              // 残渣行 label
-        int wRows = 2;                        // 两排开关
-        int wNatural = wLabH + STEP_H + ROW_GAP + (STEP_H + ROW_GAP) * wRows;
+        // 每组各占几行（与下面的累加逐项对齐）
+        final int wRows = 2;      // 两排开关
+        final int aRows = 6;      // 属性池 / 候选×2 / 保底×2 / 默认重置
+        final int aFoot = RESET_HINT_H;
 
-        // ⚠ 属性组的标签是**内联在左**的，没有额外的 label 行——自然高度必须与
-        //   layoutWidgets 里那串累加**逐项对齐**，否则压缩判据会失真。
-        int aPresetRows = 2;                  // 候选 3×2
-        int aFloorRows = 2;                   // 保底 2×2
-        int aNatural = STEP_H + ROW_GAP                                  // 属性池（标签内联）
-            + (STEP_H + ROW_GAP) * aPresetRows                           // 候选两排
-            + ROW_GAP + (STEP_H + ROW_GAP) + STEP_H                      // 保底两排
-            + ROW_GAP + STEP_H                                           // 默认 / 重置
-            + RESET_HINT_H;                                              // 注脚
-
-        // 两组取「需要得更多」的那个来算行距；当前分组优先（用户看的是这一组）
+        int wNatural = ROW_LABEL_H + stepH + gap0 + (stepH + gap0) * wRows;
+        int aNatural = stepH + gap0 + (stepH + gap0) * (aRows - 1) + aFoot;
         int needH = Math.max(wNatural, aNatural);
         int extra = availH - needH;
         advCompact = extra < 0;
-        // 富余均分进行距（上限 +14，再多就显得散了）；不够就压到 2，再不够直接压行距为 0
+        // 富余均分进行距（上限 +14，再多就显得散了）；不够就压行距
         int dynGap;
         if (extra >= 0) {
-            int slots = wRows + aPresetRows + aFloorRows + 3;   // 各行之间的间隔数
-            dynGap = ROW_GAP + Math.min(14, extra / Math.max(1, slots));
+            int slots = wRows + aRows + 1;
+            dynGap = gap0 + Math.min(14, extra / Math.max(1, slots));
         } else {
-            dynGap = Math.max(0, ROW_GAP + extra / Math.max(1, wRows + aPresetRows + aFloorRows + 3));
+            dynGap = Math.max(0, gap0 + extra / Math.max(1, wRows + aRows + 1));
         }
 
         // —— 世界行为：残渣行 + 四个开关 2×2 ——
+        final int wLabH = ROW_LABEL_H;        // 残渣行 label 占的高度
         int cxw = advRightX;
         worldLabelY = advTop;
-        place(essenceMinus, cxw, advTop + wLabH, PM_W, STEP_H);
+        place(essenceMinus, cxw, advTop + wLabH, PM_W, advStepH);
         cxw += PM_W + 2;
-        place(essenceBox, cxw, advTop + wLabH, BOX_W, STEP_H);
+        place(essenceBox, cxw, advTop + wLabH, BOX_W, advStepH);
         cxw += BOX_W + 2;
-        place(essencePlus, cxw, advTop + wLabH, PM_W, STEP_H);
-        boolTopY = advTop + wLabH + STEP_H + dynGap;
+        place(essencePlus, cxw, advTop + wLabH, PM_W, advStepH);
+        boolTopY = advTop + wLabH + advStepH + dynGap;
         int boolW = (advRightW - 8) / 2;
         for (int e = 0; e < 4; e++) {
             int bx = advRightX + (e % 2) * (boolW + 8);
-            int by = boolTopY + (e / 2) * (STEP_H + dynGap);
-            place(advancedBools[e], bx, by, boolW, STEP_H);
+            int by = boolTopY + (e / 2) * (advStepH + dynGap);
+            place(advancedBools[e], bx, by, boolW, advStepH);
         }
 
         // —— 属性：属性池（标签在左，同一行）+ 候选 3×2 + 保底 2×2 + 默认/重置 ——
         //   标签从「上方一行」改成「左侧同排」：省 14px × 3 行，高 GUI scale 下很关键。
         poolLabelY = advTop;
-        place(attrPoolBox, advRightX + INLINE_LABEL_W, advTop, advRightW - INLINE_LABEL_W, STEP_H);
-        presetTopY = advTop + STEP_H + dynGap;
-        int presetW = (advRightW - 2 * ROW_GAP) / 3;
+        place(attrPoolBox, advRightX + INLINE_LABEL_W, advTop, advRightW - INLINE_LABEL_W, advStepH);
+        presetTopY = advTop + advStepH + dynGap;
+        int presetW = (advRightW - 2 * advGap) / 3;
         for (int i = 0; i < PRESETS.length; i++) {
-            int bx = advRightX + (i % 3) * (presetW + ROW_GAP);
-            int by = presetTopY + (i / 3) * (STEP_H + dynGap);
-            place(presetButtons[i], bx, by, presetW, STEP_H);
+            int bx = advRightX + (i % 3) * (presetW + advGap);
+            int by = presetTopY + (i / 3) * (advStepH + dynGap);
+            place(presetButtons[i], bx, by, presetW, advStepH);
         }
-        floorRowY0 = presetTopY + (STEP_H + dynGap) * 2 + ROW_GAP;
-        floorRowY1 = floorRowY0 + STEP_H + dynGap;
+        floorRowY0 = presetTopY + (advStepH + dynGap) * 2 + advGap;
+        floorRowY1 = floorRowY0 + advStepH + dynGap;
         int floorW = (advRightW - INLINE_LABEL_W - 8) / 2;
         for (int i = 0; i < 4; i++) {
             int bx = advRightX + INLINE_LABEL_W + (i % 2) * (floorW + 8);
             int by = (i / 2 == 0 ? floorRowY0 : floorRowY1);
-            place(floorBoxes[i], bx, by, floorW, STEP_H);
+            place(floorBoxes[i], bx, by, floorW, advStepH);
         }
-        attrBtnRowY = floorRowY1 + STEP_H + ROW_GAP;
+        attrBtnRowY = floorRowY1 + advStepH + advGap;
         // 重置是危险操作，**缩到半个宽度**，不该和普通按钮一样大（用户要求）
-        place(attrsDefaultButton, advRightX, attrBtnRowY, floorW, STEP_H);
-        place(resetButton, advRightX + floorW + 8, attrBtnRowY, floorW, STEP_H);
-        attrBottomY = attrBtnRowY + STEP_H + RESET_HINT_H;
+        place(attrsDefaultButton, advRightX, attrBtnRowY, floorW, advStepH);
+        place(resetButton, advRightX + floorW + 8, attrBtnRowY, floorW, advStepH);
+        attrBottomY = attrBtnRowY + advStepH + RESET_HINT_H;
 
         // —— 调试模式：贴版面底部、紧跟「关闭」上方（用户：「放在『关闭』脑门上」）——
         //   **固定宽度**，不撑满（用户：换页时被撑开很难看）
@@ -1318,7 +1415,7 @@ public final class PanelScreen extends Screen {
         //   调试模式那一行。此时**让调试模式让位到左栏下方**——左栏只有两个分组按钮、
         //   下方是大片空地，是这一屏里唯一还有余量的地方。
         //   判据用「属性组底边」（两组里更高的那个）与贴底位置直接比较，不估算。
-        int leftColBottom = advTop + (ADV_TAB_H + ROW_GAP) * 2 + ROW_GAP;
+        int leftColBottom = advTop + (ADV_TAB_H + advGap) * 2 + advGap;
         if (attrBottomY > debugY) {
             debugY = leftColBottom;
             debugLeftColumn = true;
@@ -1335,7 +1432,7 @@ public final class PanelScreen extends Screen {
         int debugX = debugLeftColumn
             ? advLeftX + (ADV_LEFT_W - debugW) / 2
             : advRightX + (advRightW - debugW) / 2;
-        place(debugButton, debugX, debugY, debugW, STEP_H);
+        place(debugButton, debugX, debugY, debugW, advStepH);
     }
 
     /**
@@ -1581,7 +1678,7 @@ public final class PanelScreen extends Screen {
 
         // 页签底部的分隔线：原版创造模式物品栏的页签下方就有这么一条，
         // 它把「页签栏」和「内容区」在视觉上切开，不然两者贴在一起显得糊。
-        int tabY = top + PAD;
+        int tabY = top + padV;
         int innerW = pw - PAD * 2;
         // 分隔线：紧贴页签底边（原版就是这么贴的），颜色取页签边框同色，
         // 不能用 COLOR_BORDER（那是卡片外框的深灰，与按钮的浅灰有明显色差）。
@@ -1589,7 +1686,7 @@ public final class PanelScreen extends Screen {
         int sepY = tabY + TAB_H - 1;
         g.fill(left + 1, sepY, left + pw - 1, sepY + 1, COLOR_TAB_LINE);
 
-        int contentTop = tabY + TAB_H + contentPad;
+        int contentTop = tabY + TAB_H + cPadV;
         switch (tab) {
             case TAB_STATUS -> drawStatus(g, left, pw, contentTop, cx);
             case TAB_PLAY -> drawPlay(g, left, pw, contentTop);
