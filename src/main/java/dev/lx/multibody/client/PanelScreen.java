@@ -209,20 +209,37 @@ public final class PanelScreen extends Screen {
      * 用户反馈「可以统一一下三个页面的大小，元素居中，这样页面关系更连续」。
      * 每页各算各的高度会让切页签时整块卡片跳一下，很散。
      */
+    /**
+     * 卡片几何：{left, top, width, height}。按钮与卡片共用，改布局只改这一处。
+     *
+     * <p>🔴 **高度必须从「每页真实需要多少」算出来，不能写常量估算。**
+     * 上一版 {@code advH = CONTROL_H * 5 + 96} 是猜的，实际内容只用到 4 行，
+     * 而 {@code playH} 又更大 → 卡片按玩法页高度建，高级页只占上半屏、下半屏全空
+     * （用户截图指出）。
+     *
+     * <p>三页取最大值保证切页签时卡片不跳（连续性）；但每个值本身要算准。
+     */
     private int[] geometry() {
         MultibodyNetworking.StatePayload s = MultibodyClient.state();
         boolean active = s != null && s.active();
         int bodyRows = active ? s.bodies().size() : 1;
 
-        // 三页各自需要的内容高度，取最大值 → 切页签时卡片不跳
-        int statusH = 34 + bodyRows * ROW_H + 10;
-        int playH = 6 * CONTROL_H + 20;
-        int advH = CONTROL_H * 5 + 96;
+        // ① 状态页：概览 13 + 进度条 14 + 每具一行 + 底部留白
+        int statusH = 13 + 14 + bodyRows * ROW_H + 8;
+        // ② 玩法页：6 行控件 + 一行作用域说明（11px）
+        int playH = 6 * CONTROL_H + 14;
+        // ③ 高级页：左栏 2 个 tab 与右栏取高者 + 调试模式一行 + 说明
+        int advLeftH = (STEP_H + 4) * 2 + 6;
+        int advRightH = advGroup == ADV_GROUP_WORLD
+            ? STEP_H + 4 + (STEP_H + 6) * 2      // 残渣行 + 两排开关
+            : STEP_H + 8 + STEP_H;               // 属性池 + 重置
+        int advH = Math.max(advLeftH, advRightH) + 10 + STEP_H + 14;
+
         int contentH = Math.max(Math.max(statusH, playH), advH);
 
-        // 内容区上下各留 contentPad，让内容在卡片内垂直居中（不只是统一高度）
-        contentPad = 10;
-        int ph = PAD + 14 + TAB_H + 10 + contentH + contentPad * 2 + BTN_H + 10 + PAD;
+        contentPad = 8;
+        // 高度 = 页签栏 + 内容 + 关闭按钮（紧跟内容，不再沉底）
+        int ph = PAD + 14 + TAB_H + 8 + contentH + contentPad + BTN_H + 10 + PAD;
         int pw = Math.min(PANEL_W, Math.max(260, this.width - 30));
         int left = (this.width - pw) / 2;
         int top = Math.max(6, (this.height - ph) / 2);
@@ -768,14 +785,18 @@ public final class PanelScreen extends Screen {
         }
 
         int contentTop = tabY + TAB_H + contentPad;
-        int bottomY = top + ph - PAD - BTN_H;
-        place(closeButton, left + PAD + (inner - 84) / 2, bottomY, 84, BTN_H);
+        // 🔴 关闭按钮**紧跟内容**，不再用 top+ph-BTN_H 沉底——否则短页会在底部留一大片空白。
+        //   内容高度由 geometry() 算好，这里直接接上去。
+        int contentH = ph - (PAD + 14 + TAB_H + 8 + contentPad + BTN_H + 10 + PAD);
+        int closeY = contentTop + contentH + contentPad;
+        place(closeButton, left + PAD + (inner - 84) / 2, closeY, 84, BTN_H);
 
-        // ——— 状态页：三个等宽按钮 ———
+        // ——— 状态页：三个等宽按钮（在身体列表下方，同样不沉底）———
         int bw = (inner - gap * 2) / 3;
-        place(enableButton, left + PAD, bottomY - BTN_H - 6, bw, BTN_H);
-        place(switchButton, left + PAD + bw + gap, bottomY - BTN_H - 6, bw, BTN_H);
-        place(disableButton, left + PAD + (bw + gap) * 2, bottomY - BTN_H - 6, bw, BTN_H);
+        int statusBtnY = closeY - BTN_H - 8;
+        place(enableButton, left + PAD, statusBtnY, bw, BTN_H);
+        place(switchButton, left + PAD + bw + gap, statusBtnY, bw, BTN_H);
+        place(disableButton, left + PAD + (bw + gap) * 2, statusBtnY, bw, BTN_H);
 
         // ——— 玩法页 ———
         // 布局铁律（1.9.0 实测「字体溢出」后重定）：所有控件从 x0 起**顺序累加**，
@@ -843,12 +864,13 @@ public final class PanelScreen extends Screen {
         place(advAttrTab, advLeftX, y + advTabH + 6, advLeftW, advTabH);
 
         int ry = y;
+        int rightBottom;
         if (advGroup == ADV_GROUP_WORLD) {
             // 右栏：残渣存在 + 四个行为开关（2×2）
             place(essenceMinus, advRightX, ry, PM_W, STEP_H);
             place(essenceBox, advRightX + PM_W + 2, ry, BOX_W, STEP_H);
             place(essencePlus, advRightX + PM_W + 2 + BOX_W + 2, ry, PM_W, STEP_H);
-            ry += CONTROL_H + 2;
+            ry += STEP_H + 8;
 
             int boolW = (advRightW - 8) / 2;
             for (int i = 0; i < 4; i++) {
@@ -856,17 +878,18 @@ public final class PanelScreen extends Screen {
                 int by = ry + (i / 2) * (STEP_H + 6);
                 place(advancedBools[i], bx, by, boolW, STEP_H);
             }
+            rightBottom = ry + (STEP_H + 6) * 2 - 6;
         } else {
             // 右栏：属性池 与 重置（重置是危险操作，放在下面）
             place(attrsPageButton, advRightX, ry, advRightW, STEP_H);
             ry += STEP_H + 8;
             place(resetButton, advRightX, ry, advRightW, STEP_H);
-            ry += STEP_H + 6;
+            rightBottom = ry + STEP_H;
         }
-        resetHintY = ry;
+        resetHintY = rightBottom;
 
-        // 调试模式独立一行（横跨整个内容区）——它影响的不止界面
-        int debugY = contentTop + advTabH * 2 + 24;
+        // 调试模式独立一行，**紧跟右栏内容**（不再用写死的偏移）——它影响的不止界面
+        int debugY = Math.max(rightBottom, y + (STEP_H + 4) * 2) + 10;
         place(debugButton, left + PAD, debugY, rightEdge - (left + PAD), STEP_H);
     }
 
@@ -1237,22 +1260,22 @@ public final class PanelScreen extends Screen {
         int x = left + PAD;
         label(g, "残渣存在", x, y);
 
-        // 属性池 / 保底：只读，放两行小字，宽度从面板反推并截断
-        int infoY = y + CONTROL_H * 6 + 6;
-        int avail = pw - PAD * 2;
-        MultibodyNetworking.SessionConfig sc = s.sessionConfig();
-        if (sc == null) {
-            g.text(this.font, trim("属性池：无会话（按 config 下次开启时生效）", avail), x, infoY, COLOR_DIM);
-            g.text(this.font, trim("保底：无会话时按 config 取值", avail), x, infoY + 11, COLOR_DIM);
-        } else {
-            String attrs = sc.splitAttrs().isEmpty() ? "无" : String.join(", ", sc.splitAttrs());
-            g.text(this.font, trim("属性池：" + attrs, avail), x, infoY, COLOR_DIM);
-            g.text(this.font, String.format("保底：血 %.1f · 速 %.3f · 块 %.1f · 实 %.1f",
-                    sc.floorMaxHealth(), sc.floorSpeed(), sc.floorBlockReach(), sc.floorEntityReach()),
-                x, infoY + 11, COLOR_DIM);
+        // 属性池 / 保底：**只在「属性」分组显示**，且压成一行（用户要求，原文照搬会占 3 行）
+        if (advGroup == ADV_GROUP_ATTR) {
+            int avail = pw - PAD * 2;
+            MultibodyNetworking.SessionConfig sc = s.sessionConfig();
+            String line;
+            if (sc == null) {
+                line = "本次会话：属性池无 · 保底按 config";
+            } else {
+                String attrs = sc.splitAttrs().isEmpty() ? "无" : String.join(", ", sc.splitAttrs());
+                line = "本次会话：属性池 " + attrs + String.format(" · 保底 血%.1f 速%.3f",
+                    sc.floorMaxHealth(), sc.floorSpeed());
+            }
+            int infoY = resetHintY + 8;
+            g.text(this.font, trim(line, avail), x, infoY, COLOR_DIM);
+            scopeBadge(g, "改 config 只影响下次开启", x, infoY + 11, LEFT_BOTTOM);
         }
-        scopeBadge(g, "↑ 这两项是本次会话的取值；改 config 只影响下次开启",
-            x, infoY + 24, LEFT_BOTTOM);
         // 「重置」的前置条件直接写在按钮下面——放进确认屏里是无效提示
         // （能点开确认屏就说明会话已经关了），用户 2026-11-01 指出。
         boolean sessionActive = s.active();

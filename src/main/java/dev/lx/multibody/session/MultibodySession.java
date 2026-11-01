@@ -181,6 +181,8 @@ public final class MultibodySession {
         if (pendingPull != null) {
             FakePlayerManager.FakeEntry pull = pendingPull;
             pendingPull = null;
+            dev.lx.multibody.Debug.info(self, "damage-pull: target slot={} held={}",
+                pull.slot(), slotOf(pull.player().getUUID()));
             if (fakes.contains(pull) && !pull.player().isDeadOrDying() && self.isAlive()) {
                 switchTo(pull);
                 rearm();
@@ -270,6 +272,10 @@ public final class MultibodySession {
             applyCaps(e.player(), maxHealth, speed, blockReach, entityReach);
         }
         // 可选属性池（config split_attributes）：四项基础 cap 之外，按同一个 n 均分
+        dev.lx.multibody.Debug.info(self,
+            "split n={} base=[{} hp, {} spd, {} blk, {} ent] -> per-body [{} hp, {} spd, {} blk, {} ent]",
+            n, preMaxHealth, preSpeed, preBlockReach, preEntityReach,
+            maxHealth, speed, blockReach, entityReach);
         applySplitPool(n);
         // 饥饿上限：owner 持久 cap ÷ n（floor，≥1），注册到运行时表并钳制现有值
         int ownerHungerCap = MultibodySettings.loadHungerCap(self.level().getServer(), self.getUUID());
@@ -856,8 +862,8 @@ public final class MultibodySession {
 
     private void switchTo(FakePlayerManager.FakeEntry target) {
         ServerPlayer fake = target.player();
-        dev.lx.multibody.Debug.info(self, "switchTo: self held={} target held={} (before swap)",
-            slotOf(self.getUUID()), slotOf(fake.getUUID()));
+        dev.lx.multibody.Debug.info(self, "switchTo: self held={} target held={} fakeSlot={} cursor={}",
+            slotOf(self.getUUID()), slotOf(fake.getUUID()), target.slot(), cursor);
         finishActiveBody();
         swapHeldSlot(self.getUUID(), fake.getUUID());
         swapPlayerState(self, fake);
