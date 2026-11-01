@@ -479,9 +479,8 @@ public final class PanelScreen extends Screen {
                     }));
             }
         }
-        applyTabVisibility();
-
         if (s == null) {
+            applyTabVisibility();
             return;
         }
 
@@ -530,17 +529,34 @@ public final class PanelScreen extends Screen {
         if (this.minecraft != null) {
             layoutWidgets();
         }
+        // ⚠ 必须放在最后：上面按状态算了一堆 active，这里按页签把不属于当前页的统一关掉。
+        //   顺序反了 = 状态计算把 active 又打开 = 幽灵按钮回来。
+        applyTabVisibility();
     }
 
+    /**
+     * 按当前页签显示/隐藏 widget。
+     *
+     * <p>🔴 **必须连 active 一起关**：实测 {@code AbstractWidget.mouseClicked} 只看
+     * {@code isActive()}、**不看 visible**（javap 实证：第一个分支就是 {@code isActive()}，
+     * 整个方法里没有 visible 的读取）。只设 visible 的话，别的页签上那些"看不见"的按钮
+     * 仍然会被点到——表现是"点空白处乱改设置"，比崩溃更难查。
+     *
+     * <p>⚠ 因此本方法必须在 {@link #onState()} 的**最后**调用：前面那段按状态算 active，
+     * 这里再按页签把它们关掉。顺序反了的话，状态计算会把 active 又打开。
+     */
     private void applyTabVisibility() {
-        for (AbstractWidget w : tabStatusWidgets) {
-            w.visible = tab == TAB_STATUS;
-        }
-        for (AbstractWidget w : tabPlayWidgets) {
-            w.visible = tab == TAB_PLAY;
-        }
-        for (AbstractWidget w : tabAdvWidgets) {
-            w.visible = tab == TAB_ADV;
+        gate(tabStatusWidgets, tab == TAB_STATUS);
+        gate(tabPlayWidgets, tab == TAB_PLAY);
+        gate(tabAdvWidgets, tab == TAB_ADV);
+    }
+
+    private static void gate(List<AbstractWidget> widgets, boolean onTab) {
+        for (AbstractWidget w : widgets) {
+            w.visible = onTab;
+            if (!onTab) {
+                w.active = false;
+            }
         }
     }
 
