@@ -269,6 +269,13 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 - **连续调节类 UI，调节过程只允许改预览**（1.8.2）：有副作用的操作放在"确定"时。
 - **快照每个字段必须来自「它被写入的那个源」**（1.8.1）：写入源 ≠ 读取源，内容去重就会判成没变化。
 - **只要存在"只在某条件下推"的同步，就要问"条件不再成立时客户端怎么办"**（1.7.6）。
+- 🔴 **`AbstractWidget.mouseClicked` 只看 `isActive()`，不看 `visible`**（1.9.0，javap 实证）：
+  想「隐藏一整组控件」必须**连 active 一起关**，只设 visible 的话看不见的按钮照样能点——
+  症状是「点空白处乱改设置」，比崩溃难查得多。
+  **推论：分页签的界面里，`applyTabVisibility()` 必须放在 `onState()` 最后**，
+  否则前面的状态计算会把 active 重新打开。
+- **原版没有通用对话框组件**（1.9.0）：二次确认单开一屏（`ConfirmResetScreen`）比自己画弹层省事，
+  而且天然拿到 ESC = 取消。别在 `extractRenderState` 里手搓 modal。
 
 ### 配置语义
 
