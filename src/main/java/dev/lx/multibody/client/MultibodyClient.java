@@ -40,6 +40,8 @@ public final class MultibodyClient implements ClientModInitializer {
     /** 面板缓存：最近一次服务端快照（没有会话时也有一份 active=false） */
     private static MultibodyNetworking.StatePayload state = null;
     private static int pollTicks = 0;
+    /** 命令 → 下一 tick 开面板（避开命令执行栈里的收屏时序） */
+    private static boolean pendingOpenPanel = false;
 
     private static KeyMapping openPanelKey;
 
@@ -66,6 +68,10 @@ public final class MultibodyClient implements ClientModInitializer {
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> state = null);
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (pendingOpenPanel) {
+                pendingOpenPanel = false;
+                openPanel(client);
+            }
             while (openPanelKey.consumeClick()) {
                 openPanel(client);
             }
@@ -76,10 +82,14 @@ public final class MultibodyClient implements ClientModInitializer {
             }
         });
 
-        // 命令入口：快捷键被别的 mod 占了也能开
+        // 命令入口：快捷键被别的 mod 占了也能开。
+        // ⚠ 1.8.4 实测 K2：`/multibodypanel` 不生效而快捷键生效。原因是这里在回调里直接
+        //   `gui.setScreen(...)`——回调跑在**命令执行的调用栈里**，原版执行完客户端命令后
+        //   会把 chat screen 重开一遍（关屏逻辑在自己之后跑，等于立刻被顶掉）。
+        //   修法 = 推迟到**下一 tick** 再开屏，跳出那个调用栈。
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> {
             dispatcher.register(ClientCommands.literal("multibodypanel").executes(ctx -> {
-                openPanel(Minecraft.getInstance());
+                deferOpenPanel();
                 return 1;
             }));
             dispatcher.register(ClientCommands.literal("multibodydebug").executes(ctx -> {
@@ -108,6 +118,14 @@ public final class MultibodyClient implements ClientModInitializer {
         }
         client.gui.setScreen(new PanelScreen());
         request();
+    }
+
+    /**
+     * 下一 tick 再开面板（命令 / 聊天框关闭之后）。
+     * 直接在命令回调里 setScreen 会被原版的"执行完命令后收屏"覆盖掉——K2 实测。
+     */
+    private static void deferOpenPanel() {
+        pendingOpenPanel = true;
     }
 
     static void request() {

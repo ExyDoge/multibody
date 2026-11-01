@@ -50,8 +50,10 @@ public final class DebugHudElement implements HudElement {
                 s.revive() ? "复活" : "阵亡", s.damagePull() ? "开" : "关", s.randomOrder() ? "随机" : "轮转"));
         } else {
             MultibodyNetworking.SessionDebug d = s.debug();
+            // ⚠ %.2f 不能吃 int：String.format 抛 IllegalFormatConversionException（1.8.4 实测崩在渲染线程）
             lines.add(String.format("会话：%d 具 · 周期 %s · 剩余 %.2fs · 游标 %d",
-                s.bodies().size(), s.interval(), s.secondsUntilSwitch(), d == null ? -1 : d.cursor()));
+                s.bodies().size(), s.interval(), (double) s.secondsUntilSwitch(),
+                d == null ? -1 : d.cursor()));
             lines.add(String.format("开关：死亡路线=%s 救场=%s 顺序=%s",
                 s.revive() ? "复活" : "阵亡", s.damagePull() ? "开" : "关", s.randomOrder() ? "随机" : "轮转"));
             if (d != null) {

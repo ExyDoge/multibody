@@ -907,6 +907,14 @@ public final class MultibodySession {
         // 没有它，客户端感知不到换身继承的击退/下落动量（0.7.5 实测：击飞体感丢失）
         if (velB.lengthSqr() > 1.0E-8) {
             a.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(a));
+            // ⚠ 1.8.4 实测 D5「冲击弓射分身，击退不继承」：上面那个包对**近战**够用，
+            //   对**投射物**不够。差别在时序——箭的 doKnockback 发生在 hurt() 之后（AFTER_DAMAGE
+            //   已经触发、pendingPull 已经挂上），到 END_SERVER_TICK 才换身，中间那具假人自己
+            //   跑了一次 doTick：travel() 已经把击退速度吃进位移里，剩下的残速才被换过来。
+            //   于是玩家看到的是"整段位移已经发生在那具身体身上"，像没被击退。
+            //   这里只做一件确定性正确的事：标记 needsSync 让 tracker 下一 tick 重发一次运动，
+            //   避免基线被换身重置后丢掉这一帧。真正的"力道"要等实测再定，不臆造。
+            a.needsSync = true;
         }
 
         // 重生点互换（每具身体自己睡的床；DESIGN.md §5）

@@ -27,6 +27,10 @@ public abstract class MixinServerGamePacketListenerImpl {
     @Shadow
     public ServerPlayer player;
 
+    /** 撤回客户端预测用的 sequence 确认（26.x 客户端预测模型的服务端回执） */
+    @Shadow
+    public abstract void ackBlockChangesUpTo(int sequence);
+
     @Inject(method = "handleContainerClick", at = @At("HEAD"), cancellable = true)
     private void multibody$rejectPlaceholderClick(ServerboundContainerClickPacket packet, CallbackInfo ci) {
         short slotNum = packet.slotNum();
@@ -52,13 +56,57 @@ public abstract class MixinServerGamePacketListenerImpl {
         }
     }
 
-    @Inject(method = {"handleUseItem", "handleUseItemOn"}, at = @At("HEAD"), cancellable = true)
-    private void multibody$rejectPlaceholderUse(CallbackInfo ci) {
-        ServerPlayer player = this.player;
-        if (MultibodyCapacity.isPlaceholder(player.getMainHandItem())
-            || MultibodyCapacity.isPlaceholder(player.getOffhandItem())) {
-            ci.cancel();
+    /**
+     * 右键使用 / 对方块使用：手持占位符 → 拒绝。
+     *
+     * <p>⚠️ 1.8.4 实测 C6：「屏障能被放下来」——只在客户端显示，退出重进消失（幽灵方块）。
+     * 根因 = 26.x 的**客户端预测**：客户端先本地把方块放上去并记一条 sequence，
+     * 服务端 cancel 后**必须回 ack**（{@code ackBlockChangesUpTo}）客户端才知道要撤回预测。
+     * 只 cancel 不回 ack，预测就永远挂在客户端世界里。
+     * 光靠每 tick 的 enforce 也不行——它管的是背包槽位，不管世界里那块幽灵方块。
+     */
+    @Inject(method = "handleUseItemOn", at = @At("HEAD"), cancellable = true)
+    private void multibody$rejectPlaceholderUseOn(ServerboundUseItemOnPacket packet, CallbackInfo ci) {
+        if (!multibody$holdingPlaceholder()) {
+            return;
         }
+        ci.cancel();
+        // 撤回客户端预测：ack 让客户端丢掉这一条预测记录；
+        // 再补一份真实方块状态，把已经被画上去的那一格按回原样。
+        this.ackBlockChangesUpTo(packet.sequence());
+        this.player.connection.send(new net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket(
+            this.player.level(), packet.hitResult().getBlockPos()));
+        this.multibody$resyncInventory();
+    }
+
+    @Inject(method = "handleUseItem", at = @At("HEAD"), cancellable = true)
+    private void multibody$rejectPlaceholderUse(ServerboundUseItemPacket packet, CallbackInfo ci) {
+        if (!multibody$holdingPlaceholder()) {
+            return;
+        }
+        ci.cancel();
+        this.ackBlockChangesUpTo(packet.sequence());
+        this.multibody$resyncInventory();
+    }
+
+    private boolean multibody$holdingPlaceholder() {
+        ServerPlayer player = this.player;
+        return MultibodyCapacity.isPlaceholder(player.getMainHandItem())
+            || MultibodyCapacity.isPlaceholder(player.getOffhandItem());
+    }
+
+    /**
+     * 退回客户端预测的物品消耗（C6 第二个症状：占位符那一格"消失"，重开背包才回来）。
+     * 26.x 客户端预测会先本地把手里那件吃掉；服务端拒绝后必须整包同步，
+     * 否则本地槽位与服务端不一致——与 0.6.2 处理容器点击粘滞是同一套做法。
+     */
+    private void multibody$resyncInventory() {
+        var menu = this.player.inventoryMenu;
+        this.player.connection.send(new net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket(
+            menu.containerId, menu.getStateId(), menu.getItems(), menu.getCarried()));
+        this.player.connection.send(new net.minecraft.network.protocol.game.ClientboundSetCursorItemPacket(
+            menu.getCarried()));
+        this.player.inventoryMenu.broadcastChanges();
     }
 
     /**

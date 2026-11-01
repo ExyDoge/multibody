@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.8.4+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.8.5+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,21 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.8.5，全功能验收第一轮修复）**：A/B 全过；C6/D5/K2/K8-K9 四处问题。
+  - 🔴 **K8/K9 崩溃**：`DebugHudElement` 的 `String.format("... 剩余 %.2fs ...", secondsUntilSwitch)`
+    吃了一个 **int** → `IllegalFormatConversionException` 抛在**渲染线程**，整局崩。
+    **判准：`String.format` 的格式串是编译期不校验的契约；改字段类型时它不会报错，
+    只会在运行到那一行把游戏炸掉。**（同类历史：1.8.3 的 setRectangle 参数顺序）
+  - **C6 幽灵屏障**：26.x 客户端预测——服务端只 cancel 不回 `ackBlockChangesUpTo(sequence)`，
+    客户端本地放下的那块方块就永远留着（退出重进才消失）。修 = cancel + ack +
+    `ClientboundBlockUpdatePacket` 回滚 + 整包物品同步。**判准：拒绝带 sequence 的预测型操作
+    （放方块/用物品/容器点击）= cancel + ack + 快照回滚，三件缺一不可。**
+  - **K2 `/multibodypanel` 不生效**：客户端命令执行完，原版关屏逻辑在回调**之后**跑，
+    等于刚 `setScreen` 就被顶掉。修 = 置 pending 标记，下一 tick 再开。
+    快捷键那条路不在命令栈里，所以一直是好的（这正是 K1 过 K2 不过的原因）。
+  - **D5 冲击弓击退不继承**：只加了一步确定性的 `needsSync = true`（让 tracker 换身后重发一次
+    运动包），**没有臆造力度修正**——真实机理未坐实，留观察。
 
 - **2026-11-01（1.8.4，待复活槽真·冻结）**：最后一项功能缺口。1.8.3 及以前挂起时把待复活槽
   **物质化**成假人再存 playerdata（"没有实体的东西无处可存"），代价是离线期间它其实已经复活成
