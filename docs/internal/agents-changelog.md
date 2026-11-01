@@ -3,6 +3,31 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
+## 2026-11-01 · 1.0.0-dev.65 面板第六轮（输入框不能热生效 + 高级页重做 + 属性子页）
+
+- **为什么**：用户第四轮实测 5 条。其中三条是同一类设计错误（**实时生效**导致的），
+  另外两条是版面。
+- **上下文影响**：
+  ①🔴 **输入框不能边打字边提交**（#3）：想把随机区间改成 90–100，键入 "1" 时 1 &lt; 90，
+  被立刻钳成 1 并下发，服务端快照又把输入框覆盖成 "1"，后面的 "00" 打不进去。
+  → 改成 **失焦 / 回车才提交**（`NumBox extends EditBox` 覆写 `keyPressed` 与 `setFocused`）。
+  **判准：凡是「输入过程中间值非法」的字段，都不能热生效。**
+  连带：键盘回车的判定要用 `InputWithModifiers.isConfirmation()`，
+  **`org.lwjgl` 不在编译类路径上**（26.3 mod 开发环境不暴露 LWJGL API）。
+  ②🔴 **固定模式下要隐藏随机上限那整块**（#1）：否则在固定模式里改那边会自动变成随机。
+  visible 必须和 active 一起改（`AbstractWidget.mouseClicked` 只看 active）。
+  ③🔴 **周期上界 600 导致「固定 600s 切不到随机」**（#2）：随机要求 max &gt; min，
+  而 600 已是上界撑不开。→ 上界提到 **3600**，且切随机时若 min 已在上界就回退一格。
+  ④**高级页重做**（#4）：按功能块分三段（残渣 / 四个开关 2×2 / 调试+属性池并排 / 重置独占一行），
+  段间留 4~8px。重置是危险操作，宽度撑满且与开关隔开。
+  ⑤**新增「属性池与保底」子页**（`AttrsScreen`）：属性池用逗号分隔的输入框 + 6 个常用候选按钮，
+  四项保底各一个输入框。**单开一页而不是塞进高级页**——原版 `Screen` 没有滚动容器，
+  塞进去会变成一堵墙。`MultibodyConfig` 补 `setDouble` / `setList`（区间表与解析共用）。
+  ⑥**内容垂直居中**（#5）：`geometry()` 加 `contentPad`，富余高度均分到上下，
+  而不是全堆在底部。三页仍共用同一高度。
+  ⑦**分隔线画满整个卡片内宽**（#4）：`left+1 → left+pw-1`。
+  ⑧**教训（操作层面）**：用 `write` 全量覆盖一个 1000+ 行的文件时被截断，
+  导致语法分析到文件结尾失败。**改大文件一律用 `edit` 定点改，不要整文件重写。**
 ## 2026-11-01 · 1.0.0-dev.64 面板第五轮（面板发命令这条路径是错的）
 
 - **为什么**：用户第三次报「还是刷屏」。上一轮加的 FeedbackGate **完全没生效**——
@@ -588,27 +613,3 @@
   没有旧的 `render(GuiGraphics,...)`，也没有 `GuiGraphics` 这个类（`javap` 直接找不到）。
   绘制 API 在 `GuiGraphicsExtractor`：`fill / text / centeredText / blit / blitSprite`。
   **以后写任何客户端界面，先 javap 这个类**，照旧版记忆写必然编译不过。
-  ②**屏幕容器也换了**：`Minecraft` 上没有 `screen`/`setScreen` 字段与方法，改用
-  `client.gui.screen()` 读、`client.gui.setScreen(s)` 写（`Minecraft.setScreenAndShow` 也在，
-  但它有额外副作用，面板用 `gui.setScreen` 最稳）。
-  ③**HUD 侧的 Fabric API 也换代了**：`HudRenderCallback` 已不存在，现在是
-  `HudElementRegistry` + `HudElement.extractRenderState`（这次没用到，但记下来）。
-  ④**面板动作一律走命令实现**（`performPrefixedCommand("multibody enable N")`），
-  不另写一套逻辑——否则「enable = 回收→重新摊分」这种语义迟早和命令漂移。
-  ⑤**网络回调不在主线程**（和 DISCONNECT 同一个坑）：收到动作先 `context.server().execute(...)`。
-  ⑥两个 payload 类必须放**通用侧**（`net/` 包，不在 `client/`）——PayloadTypeRegistry 在
-  `onInitialize` 注册，专用服务端也要能加载；只有真正碰客户端类的代码才进 client entrypoint。
-
-
-## 2026-10-31 · 1.6.1 验收通过（用户实测 /attribute ... base get = 0.5 = 1/2）
-
-- **为什么**：用户一度以为「攻击伤害不是 1/6」，游戏内 `/attribute ... base get` 得 0.5 —— 因为
-  当时的会话是 **enable 2**（日志 `session restored: bodies=2`），1/2 = 0.5 正确；1/6 是更早
-  那次 6 具身体会话的印象。**不是 bug，是份数不同**。
-- **上下文影响**：①排查"数值不对"时，**先确认当时的身体数**（`/multibody status` 或日志的
-  `bodies=N`），再谈均分对不对——份数是分母，记错分母会让一切看起来都错。
-  ②`splitBases` 里 `attack_damage` 存成 `0.9999999999999999` 是正常的 double 表示
-  （原版默认 1.0 经一次读写），**不是精度 bug**，不要为它加舍入。
-
-
-## 2026-10-31 · 1.6.1 属性池在「恢复挂起会话」这条路上没生效

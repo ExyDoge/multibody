@@ -78,6 +78,8 @@ public final class PanelScreen extends Screen {
     private static final int TAB_PLAY = 1;
     private static final int TAB_ADV = 2;
     private int tab = TAB_STATUS;
+    /** 内容区上下的留白（由 geometry 算出，让内容在卡片内垂直居中） */
+    private int contentPad = 10;
 
     // —— 页签按钮 ——
     private final Button[] tabButtons = new Button[3];
@@ -193,10 +195,12 @@ public final class PanelScreen extends Screen {
         // 三页各自需要的内容高度，取最大值 → 切页签时卡片不跳
         int statusH = 34 + bodyRows * ROW_H + 10;
         int playH = 6 * CONTROL_H + 20;
-        int advH = CONTROL_H * 4 + 96;
+        int advH = CONTROL_H * 5 + 96;
         int contentH = Math.max(Math.max(statusH, playH), advH);
 
-        int ph = PAD + 14 + TAB_H + 10 + contentH + 10 + BTN_H + 10 + PAD;
+        // 内容区上下各留 contentPad，让内容在卡片内垂直居中（不只是统一高度）
+        contentPad = 10;
+        int ph = PAD + 14 + TAB_H + 10 + contentH + contentPad * 2 + BTN_H + 10 + PAD;
         int pw = Math.min(PANEL_W, Math.max(260, this.width - 30));
         int left = (this.width - pw) / 2;
         int top = Math.max(6, (this.height - ph) / 2);
@@ -604,7 +608,7 @@ public final class PanelScreen extends Screen {
             place(tabButtons[i], left + PAD + (tabW + gap) * i, tabY, tabW, TAB_H);
         }
 
-        int contentTop = tabY + TAB_H + 10;
+        int contentTop = tabY + TAB_H + contentPad;
         int bottomY = top + ph - PAD - BTN_H;
         place(closeButton, left + PAD + (inner - 84) / 2, bottomY, 84, BTN_H);
 
@@ -879,10 +883,11 @@ public final class PanelScreen extends Screen {
         int innerW = pw - PAD * 2;
         // 分隔线：紧贴页签底边（原版就是这么贴的），颜色取页签边框同色，
         // 不能用 COLOR_BORDER（那是卡片外框的深灰，与按钮的浅灰有明显色差）。
+        // 用户要求"向两边延展出去顶到底" → 画满整个卡片内宽
         int sepY = tabY + TAB_H - 1;
-        g.fill(left + PAD, sepY, left + pw - PAD, sepY + 1, COLOR_TAB_LINE);
+        g.fill(left + 1, sepY, left + pw - 1, sepY + 1, COLOR_TAB_LINE);
 
-        int contentTop = tabY + TAB_H + 10;
+        int contentTop = tabY + TAB_H + contentPad;
         switch (tab) {
             case TAB_STATUS -> drawStatus(g, left, pw, contentTop, cx);
             case TAB_PLAY -> drawPlay(g, left, pw, contentTop);

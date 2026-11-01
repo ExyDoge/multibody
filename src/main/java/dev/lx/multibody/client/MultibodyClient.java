@@ -199,6 +199,16 @@ public final class MultibodyClient implements ClientModInitializer {
     }
 
     /** 「属性重置为原版」的二次确认——放在面板里做，不跳新屏 */
+    /** 打开「属性池与保底」子页（从高级页进入，不走命令栈所以可以直接 setScreen） */
+    static void openAttrsPage() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return;
+        }
+        mc.gui.setScreen(new AttrsScreen());
+        request();
+    }
+
     static void confirmReset() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) {

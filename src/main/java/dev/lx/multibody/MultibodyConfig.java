@@ -289,6 +289,47 @@ public final class MultibodyConfig {
         return value;
     }
 
+    /** 改一个浮点键（保底值）：按 {@link #FLOOR_RANGES} clamp，写入并落盘 */
+    public double setDouble(String key, double value) {
+        double[] range = FLOOR_RANGES.get(key);
+        double v = range == null ? value : Math.clamp(value, range[0], range[1]);
+        switch (key) {
+            case "max_health" -> floorMaxHealth = v;
+            case "speed" -> floorSpeed = v;
+            case "block_reach" -> floorBlockReach = v;
+            case "entity_reach" -> floorEntityReach = v;
+            default -> {
+                Multibody.LOGGER.warn("[multibody] config: unknown double key {}", key);
+                return v;
+            }
+        }
+        persist();
+        return v;
+    }
+
+    /** 改一个字符串列表键（目前只有 split_attributes），写入并落盘 */
+    public void setList(String key, java.util.List<String> values) {
+        if (!"split_attributes".equals(key)) {
+            Multibody.LOGGER.warn("[multibody] config: unknown list key {}", key);
+            return;
+        }
+        splitAttributes.clear();
+        for (String s : values) {
+            String t = s == null ? "" : s.trim();
+            if (!t.isEmpty() && !splitAttributes.contains(t)) {
+                splitAttributes.add(t);
+            }
+        }
+        persist();
+    }
+
+    /** 保底键的合法区间（与 applyValues 里的读取区间**必须一致**） */
+    private static final java.util.Map<String, double[]> FLOOR_RANGES = java.util.Map.of(
+        "max_health", new double[]{0.5, 20.0},
+        "speed", new double[]{0.005, 0.10},
+        "block_reach", new double[]{0.5, 4.5},
+        "entity_reach", new double[]{0.5, 3.0});
+
     /** 整型键的合法区间（解析与写入共用同一张表，**不许两边各写一份**） */
     private static final java.util.Map<String, int[]> LOAD_RANGES = java.util.Map.of(
         "default_interval", new int[]{1, 600},
