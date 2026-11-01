@@ -288,6 +288,7 @@ public final class PanelScreen extends Screen {
         int bodyRows = active ? s.bodies().size() : 1;
 
         // ① 状态页：概览 13 + 进度条 14 + 每具一行 + 底部留白
+        // ⚠ 每行高度必须与 drawStatus 里的 ROW_H 一致；待复活行同样占一行（不换行、不撑高）。
         int statusH = 13 + 14 + bodyRows * ROW_H + 8;
         // ② 玩法页：6 行控件 + 一行作用域说明（11px）
         int playH = 6 * CONTROL_H + 14;
@@ -1324,9 +1325,16 @@ public final class PanelScreen extends Screen {
         } else {
             debugLeftColumn = false;
         }
-        // 落到左栏时必须**收窄到左栏宽度**，否则 132 会压进右栏、盖住属性组的控件
-        int debugX = debugLeftColumn ? advLeftX : advRightX;
-        int debugW = debugLeftColumn ? ADV_LEFT_W : 132;
+        // 🔴 两处用户实测反馈（2026-11-02）：
+        //   ①「调试模式这个按钮大了一圈」——原来写死 132，比右栏半宽按钮（floorW≈116）大；
+        //     **贴底行要跟它上面那行的按钮同宽**，否则一眼就看出来是「外来的」。
+        //   ②「没有居中对齐，不好看」——它与「关闭」同层，应该水平居中，
+        //     居中本身就把它和上面两栏在视觉上分开了，不需要再加一条分隔线。
+        //   落到左栏的兜底分支同理：收窄到左栏宽度并在左栏内居中。
+        int debugW = debugLeftColumn ? ADV_LEFT_W : (advRightW - 8) / 2;
+        int debugX = debugLeftColumn
+            ? advLeftX + (ADV_LEFT_W - debugW) / 2
+            : advRightX + (advRightW - debugW) / 2;
         place(debugButton, debugX, debugY, debugW, STEP_H);
     }
 
@@ -1655,9 +1663,14 @@ public final class PanelScreen extends Screen {
             //   客户端**不许**再按 slot 二次推断 —— 上次就是这里残留了 slot==0 就写「你」，
             //   导致换身后第 0 行那个假人也叫「你」，屏幕上出现两个「你」。
             String name = v.name();
-            g.text(this.font, name, left + PAD + markerW, rowY,
+            // 🔴 名字列**必须截断到 nameW**：待复活槽的 name 是玩家名（"ExyDoge"），
+            //   比假人的 "m1" 长得多，原样画会直接压到右边的状态文字上（用户截图实测）。
+            //   名字只是身份标识，截断不影响信息；完整名字在 tooltip 里也拿不到，
+            //   但这一行真正要读的是右边的状态。
+            g.text(this.font, trim(name, nameW - 2), left + PAD + markerW, rowY,
                 v.reviving() ? COLOR_DIM : (isSelf ? COLOR_GOOD : COLOR_TEXT));
             if (v.reviving()) {
+                // 待复活行没有血条/饥饿/格数，用一行短标签顶替；与其它行的列起点对齐
                 g.text(this.font, "待复活 · 轮到时回归",
                     left + PAD + markerW + nameW, rowY, COLOR_DIM);
             } else {

@@ -336,7 +336,12 @@ public final class MultibodyServerNet {
             views.add(viewOf(en.getKey(), body, isSelf));
         }
         for (RevivingBody rb : session.revivings()) {
-            views.add(new MultibodyNetworking.BodyView(rb.slot(), rb.name(),
+            // 🔴 标签用**身体编号**，不用 rb.name()（那是派生出的假人名 "ExyDoge_m3"）：
+            //   ①它比 "m3" 长得多，会把面板那一行挤爆（用户截图实测）；
+            //   ②面板上其它行也都是 m{槽位}，同一列必须用同一套命名，
+            //      否则「你 / m1 / ExyDoge_m3」混排，读的人得在两套命名之间来回换算。
+            //   rb.name() 仍然要留着——复活时要用它重建 GameProfile。
+            views.add(new MultibodyNetworking.BodyView(rb.slot(), "m" + rb.slot(),
                 0f, (float) rb.maxHealth(), 0, rb.hungerCap(),
                 (float) rb.speed(), (float) rb.blockReach(), (float) rb.entityReach(),
                 (float) rb.capacity(), true, false));
