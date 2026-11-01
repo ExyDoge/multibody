@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.8.7+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.8.8+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,17 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.8.8，D5 击退不继承的真因 = tick 注册顺序）**：用户给出的关键对比
+  「**救场为关时击退正常**」把范围从"击退坏了"缩到"救场换身那一刻坏了"。
+  - 🔴 **tick 末尾是一个队列，不是一个时间点**：救场换身（`pendingPull`）与假人物理
+    （`FakePlayerManager::tick` → `handler.tick` → `doTick` → `travel`）**都在
+    `END_SERVER_TICK`**。原来假人 tick 注册在前 → 换身时击退速度已被 travel 消费成位移，
+    拿到残速；救场关掉时没人换身，速度在原身体上走完 → 击退正常。
+  - 修 = `MultibodySessions::tickAll` 排到 `FakePlayerManager::tick` **之前**。
+  - **判准：凡是"延迟到 tick 末尾执行"的逻辑，都要确认它排在被延迟对象的物理更新之前还是之后。**
+  - **排查方法论**：用户给的是**对照组**（救场开/关）而不是"再试一次"——对照组直接砍掉一半搜索空间。
+    以后遇到「某功能在某些条件下正常」，先问清那几个条件。
 
 - **2026-11-01（1.8.7，random_order 单槽死锁）**：D5 复测里「`/multibody switch` 完全失效，
   退出重进也无效」的真因。`switchToNext()` 的 random 分支先构造 candidates（排除 cursor），

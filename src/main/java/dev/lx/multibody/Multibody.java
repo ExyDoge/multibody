@@ -31,6 +31,14 @@ public class Multibody implements ModInitializer {
             MultibodyCommand.register(dispatcher));
         // 客户端 companion 的 payload 注册 + 动作接收（原版客户端 canSend=false，静默跳过）
         MultibodyServerNet.register();
+        // ⚠ 注册顺序即语义（1.8.8 实测 D5 第二轮）：
+        //   假人的物理只在 FakePlayerManager::tick 里跑（它驱动 handler.tick → doTick → travel），
+        //   travel 会把挨打那一刻写进 deltaMovement 的**击退速度当 tick 消耗成位移**。
+        //   原来 tickAll 排在它后面 → 救场换身时拿到的是"已经被走掉的残速"，客户端看到的是
+        //   "位移发生在分身身上，主视角没被击飞"（救场=off 时没人换身，所以击退照常）。
+        //   → 会话 tick（含 pendingPull 执行）必须排在假人 tick **之前**，
+        //     这样换身拿到的是完整击退速度，再由 swapPlayerState 发给客户端。
+        ServerTickEvents.END_SERVER_TICK.register(MultibodySessions::tickAll);
         ServerTickEvents.END_SERVER_TICK.register(FakePlayerManager::tick);
         // **每 tick** 给所有玩家推一次状态：HUD 饥饿读数靠它刷新。
         // 原版血/饥饿同步本身就是每 tick 发的（ClientboundSetHealthPacket），几十字节的包
@@ -43,7 +51,6 @@ public class Multibody implements ModInitializer {
                 MultibodyServerNet.push(online);
             }
         });
-        ServerTickEvents.END_SERVER_TICK.register(MultibodySessions::tickAll);
         ServerTickEvents.END_SERVER_TICK.register(MultibodyCapacity::tickAll);
         // config 每次进世界重读：改 config/multibody.json 重进世界即生效，不必重启游戏
         ServerLifecycleEvents.SERVER_STARTING.register(server -> MultibodyConfig.reload());
