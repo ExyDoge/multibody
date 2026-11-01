@@ -66,6 +66,8 @@ public final class PanelScreen extends Screen {
      * 而 600 已是上界撑不开区间（用户实测「601 超出整数上界」）。
      */
     private static final int MAX_INTERVAL = 3600;
+    /** 分组标题行高（标题 + 间隙） */
+    private static final int HEADER_H = 16;
 
     private static final int COLOR_BG = 0xC8101014;
     private static final int COLOR_BORDER = 0xFF5A5A66;
@@ -80,6 +82,8 @@ public final class PanelScreen extends Screen {
     private static final int COLOR_ACCENT = 0xFF6AA8E0;
     /** 页签下方分隔线：取原版 tab sprite 边框的浅灰，才与按钮同色系 */
     private static final int COLOR_TAB_LINE = 0xFF8B8B8B;
+    /** 分组标题色：比正文亮一点、比白暗一点，靠"小字 + 细线"区分层级 */
+    private static final int COLOR_HEADER = 0xFFA0C0E0;
 
     private static final int TAB_STATUS = 0;
     private static final int TAB_PLAY = 1;
@@ -90,16 +94,16 @@ public final class PanelScreen extends Screen {
     /** 一行临时提示（操作被拒绝时的原因）。下次成功操作自动清空 */
     private String banner;
 
-    // ——— 高级页双栏：左栏选分组，右栏显示对应控件 ———
-    private static final int ADV_GROUP_WORLD = 0;
-    private static final int ADV_GROUP_ATTR = 1;
-    private int advGroup = ADV_GROUP_WORLD;
-    private Button advWorldTab;
-    private Button advAttrTab;
-    /** 高级页"世界行为"分组里的控件（切到"属性"时隐藏） */
-    private final List<AbstractWidget> advWorldWidgets = new ArrayList<>();
-    /** 高级页"属性"分组里的控件 */
-    private final List<AbstractWidget> advAttrWidgets = new ArrayList<>();
+    // ——— 高级页：单列 + 标题分组（不再用双栏，用户 2026-11-01 定）———
+    /** 内容区滚动偏移（只有高级页需要；内容超出可视区时靠鼠标滚轮） */
+    private int scrollOffset;
+    /** 高级页内容的实际总高度（layout 时算出，供 clamp 用） */
+    private int advContentH;
+    /** 高级页可视区高度（超出则允许滚动） */
+    private int advViewH;
+    /** 分组标题的绘制 y（layout 时算） */
+    private int attrHeaderY;
+    private int uiHeaderY;
 
     // —— 页签按钮 ——
     private final Button[] tabButtons = new Button[3];
@@ -228,12 +232,19 @@ public final class PanelScreen extends Screen {
         int statusH = 13 + 14 + bodyRows * ROW_H + 8;
         // ② 玩法页：6 行控件 + 一行作用域说明（11px）
         int playH = 6 * CONTROL_H + 14;
-        // ③ 高级页：左栏 2 个 tab 与右栏取高者 + 调试模式一行 + 说明
-        int advLeftH = (STEP_H + 4) * 2 + 6;
-        int advRightH = advGroup == ADV_GROUP_WORLD
-            ? STEP_H + 4 + (STEP_H + 6) * 2      // 残渣行 + 两排开关
-            : STEP_H + 8 + STEP_H;               // 属性池 + 重置
-        int advH = Math.max(advLeftH, advRightH) + 10 + STEP_H + 14;
+        // ③ 高级页（单列 + 三个分组标题）：
+        //    世界行为[标题] 残渣行 + 两排开关
+        //    属性[标题]     属性池 + 重置
+        //    界面[标题]     调试模式
+        //    属性池摘要一行
+        int advH = HEADER_H                    // 世界行为标题
+            + STEP_H + 8                       // 残渣行
+            + (STEP_H + 6) * 2                 // 两排开关
+            + HEADER_H                         // 属性标题
+            + STEP_H + 6 + STEP_H + 4          // 属性池 + 重置
+            + 12 + HEADER_H                    // 界面标题
+            + STEP_H                           // 调试模式
+            + 14;                              // 属性池摘要
 
         int contentH = Math.max(Math.max(statusH, playH), advH);
 
@@ -477,18 +488,6 @@ public final class PanelScreen extends Screen {
             .tooltip(tip("把四项属性拨回原版默认，并清除分身残留数据。\n"
                 + "⚠ 需要先关闭会话；会弹二次确认。"))
             .build());
-        // 左栏两个分组按钮（高级页双栏的左半边）
-        advWorldTab = addRenderableWidget(Button.builder(
-                Component.literal("世界行为"), b -> setAdvGroup(ADV_GROUP_WORLD))
-            .tooltip(tip("改了就立刻影响这个存档的行为。"))
-            .build());
-        advAttrTab = addRenderableWidget(Button.builder(
-                Component.literal("属性"), b -> setAdvGroup(ADV_GROUP_ATTR))
-            .tooltip(tip("改的是下次开启会话时怎么摊分属性。"))
-            .build());
-        tabAdvWidgets.add(advWorldTab);
-        tabAdvWidgets.add(advAttrTab);
-
         attrsPageButton = addRenderableWidget(Button.builder(
                 Component.literal("属性池与保底…"), b -> MultibodyClient.openAttrsPage())
             .tooltip(tip("选择哪些属性参与均分、每份的保底值。\n改动只影响下次开启会话。"))
@@ -499,15 +498,7 @@ public final class PanelScreen extends Screen {
         tabAdvWidgets.add(attrsPageButton);
         tabAdvWidgets.add(resetButton);
         tabAdvWidgets.add(essenceBox);
-        // 分组归属：「世界行为」= 残渣 + 四个开关；「属性」= 属性池页 + 重置
-        advWorldWidgets.add(essenceMinus);
-        advWorldWidgets.add(essencePlus);
-        advWorldWidgets.add(essenceBox);
-        for (Button b : advancedBools) {
-            advWorldWidgets.add(b);
-        }
-        advAttrWidgets.add(attrsPageButton);
-        advAttrWidgets.add(resetButton);
+
 
         // ——— 底部 ———
         closeButton = addRenderableWidget(Button.builder(Component.literal("关闭"), b -> onClose())
@@ -518,14 +509,9 @@ public final class PanelScreen extends Screen {
         switchTab(tab);
     }
 
-    /** 切换高级页的右栏分组 */
-    private void setAdvGroup(int group) {
-        this.advGroup = group;
-        onState();
-    }
-
     private void switchTab(int idx) {
         this.tab = idx;
+        this.scrollOffset = 0;
         layoutWidgets();
         onState();
     }
@@ -850,47 +836,50 @@ public final class PanelScreen extends Screen {
         place(warnBox, b + PM_W + 2, y, BOX_W, STEP_H);
         place(warnPlus, b + PM_W + 2 + BOX_W + 2, y, PM_W, STEP_H);
 
-        // ——— 高级页：双栏（左栏选分组，右栏出控件）———
-        // 用户原话：「左边选世界行为/属性，右边出现对应按钮，下面放调试模式开关」。
-        // 左栏固定 96px，右栏吃掉剩余宽度。
-        y = contentTop;
-        int advLeftW = 96;
-        int advLeftX = left + PAD;
-        int advRightX = advLeftX + advLeftW + 10;
-        int advRightW = rightEdge - advRightX;
-        int advTabH = STEP_H + 4;
+        // ——— 高级页：单列 + 标题分组（用户 2026-11-01 定：按钮不多，用标题 label 分组更清楚）———
+        // 纵向顺序：
+        //   [世界行为]  残渣 / 四个开关
+        //   [属性]      属性池与保底 / 属性重置（重置缩小，不再撑满）
+        //   [界面]      调试模式
+        // 内容超出可视区时靠鼠标滚轮（见 mouseScrolled）。
+        int advTop = contentTop - scrollOffset;
+        int ry = advTop + HEADER_H;
 
-        place(advWorldTab, advLeftX, y, advLeftW, advTabH);
-        place(advAttrTab, advLeftX, y + advTabH + 6, advLeftW, advTabH);
+        // 残渣存在
+        place(essenceMinus, x0, ry, PM_W, STEP_H);
+        place(essenceBox, x0 + PM_W + 2, ry, BOX_W, STEP_H);
+        place(essencePlus, x0 + PM_W + 2 + BOX_W + 2, ry, PM_W, STEP_H);
+        ry += STEP_H + 8;
 
-        int ry = y;
-        int rightBottom;
-        if (advGroup == ADV_GROUP_WORLD) {
-            // 右栏：残渣存在 + 四个行为开关（2×2）
-            place(essenceMinus, advRightX, ry, PM_W, STEP_H);
-            place(essenceBox, advRightX + PM_W + 2, ry, BOX_W, STEP_H);
-            place(essencePlus, advRightX + PM_W + 2 + BOX_W + 2, ry, PM_W, STEP_H);
-            ry += STEP_H + 8;
-
-            int boolW = (advRightW - 8) / 2;
-            for (int i = 0; i < 4; i++) {
-                int bx = advRightX + (i % 2) * (boolW + 8);
-                int by = ry + (i / 2) * (STEP_H + 6);
-                place(advancedBools[i], bx, by, boolW, STEP_H);
-            }
-            rightBottom = ry + (STEP_H + 6) * 2 - 6;
-        } else {
-            // 右栏：属性池 与 重置（重置是危险操作，放在下面）
-            place(attrsPageButton, advRightX, ry, advRightW, STEP_H);
-            ry += STEP_H + 8;
-            place(resetButton, advRightX, ry, advRightW, STEP_H);
-            rightBottom = ry + STEP_H;
+        // 四个行为开关，2×2
+        int boolW = (rightEdge - x0 - 8) / 2;
+        for (int e = 0; e < 4; e++) {
+            int bx = x0 + (e % 2) * (boolW + 8);
+            int by = ry + (e / 2) * (STEP_H + 6);
+            place(advancedBools[e], bx, by, boolW, STEP_H);
         }
-        resetHintY = rightBottom;
+        ry += (STEP_H + 6) * 2 + 2;
 
-        // 调试模式独立一行，**紧跟右栏内容**（不再用写死的偏移）——它影响的不止界面
-        int debugY = Math.max(rightBottom, y + (STEP_H + 4) * 2) + 10;
-        place(debugButton, left + PAD, debugY, rightEdge - (left + PAD), STEP_H);
+        // —— 属性分组标题 ——
+        attrHeaderY = ry;
+        ry += HEADER_H;
+        place(attrsPageButton, x0, ry, rightEdge - x0, STEP_H);
+        ry += STEP_H + 6;
+        // 重置按钮**缩到半个宽度**：它是危险操作，不该和普通按钮一样大（用户要求）
+        place(resetButton, x0, ry, (rightEdge - x0 - 8) / 2, STEP_H);
+        ry += STEP_H + 4;
+        resetHintY = ry;
+
+        // —— 界面分组标题 + 调试模式 ——
+        uiHeaderY = ry + 12;
+        ry += 12 + HEADER_H;
+        // 调试模式**固定宽度**，不撑满（用户：换页时被撑开很难看）
+        place(debugButton, x0, ry, 132, STEP_H);
+        ry += STEP_H;
+
+        // 记录内容总高度，供滚动 clamp
+        advContentH = ry - advTop;
+        advViewH = contentH;
     }
 
     /**
@@ -1019,19 +1008,7 @@ public final class PanelScreen extends Screen {
                 && (randomMode || !isRandomOnlyWidget(w));
         }
         for (AbstractWidget w : tabAdvWidgets) {
-            boolean onAdv = tab == TAB_ADV;
-            if (!onAdv) {
-                w.visible = false;
-                continue;
-            }
-            // 高级页内部还要按左栏分组过滤
-            if (advWorldWidgets.contains(w)) {
-                w.visible = advGroup == ADV_GROUP_WORLD;
-            } else if (advAttrWidgets.contains(w)) {
-                w.visible = advGroup == ADV_GROUP_ATTR;
-            } else {
-                w.visible = true; // 左栏 tab 自己、调试模式
-            }
+            w.visible = tab == TAB_ADV;
         }
     }
 
@@ -1258,29 +1235,51 @@ public final class PanelScreen extends Screen {
         }
         MultibodyNetworking.GlobalView gv = s.global();
         int x = left + PAD;
-        label(g, "残渣存在", x, y);
+        int avail = pw - PAD * 2;
 
-        // 属性池 / 保底：**只在「属性」分组显示**，且压成一行（用户要求，原文照搬会占 3 行）
-        if (advGroup == ADV_GROUP_ATTR) {
-            int avail = pw - PAD * 2;
-            MultibodyNetworking.SessionConfig sc = s.sessionConfig();
-            String line;
-            if (sc == null) {
-                line = "本次会话：属性池无 · 保底按 config";
-            } else {
-                String attrs = sc.splitAttrs().isEmpty() ? "无" : String.join(", ", sc.splitAttrs());
-                line = "本次会话：属性池 " + attrs + String.format(" · 保底 血%.1f 速%.3f",
-                    sc.floorMaxHealth(), sc.floorSpeed());
-            }
-            int infoY = resetHintY + 8;
-            g.text(this.font, trim(line, avail), x, infoY, COLOR_DIM);
-            scopeBadge(g, "改 config 只影响下次开启", x, infoY + 11, LEFT_BOTTOM);
+        // 内容整体上移 scrollOffset；裁剪到内容区，超出的不画（滚轮可滚）
+        int clipTop = y - HEADER_H;
+        int clipBottom = y + advViewH;
+        g.enableScissor(left + 1, clipTop, left + pw - 1, clipBottom);
+
+        // —— 分组标题：世界行为 ——
+        drawHeader(g, "世界行为", x, y - HEADER_H + 4, avail);
+        label(g, "残渣存在", x, y + 4);
+
+        // —— 属性分组标题 ——
+        drawHeader(g, "属性", x, attrHeaderY, avail);
+
+        // —— 界面分组标题 ——
+        drawHeader(g, "界面", x, uiHeaderY, avail);
+
+        // 重置的前置条件（有会话时提示）
+        if (s.active()) {
+            scopeBadge(g, "需先关闭会话", x, resetHintY, LEFT_BOTTOM);
         }
-        // 「重置」的前置条件直接写在按钮下面——放进确认屏里是无效提示
-        // （能点开确认屏就说明会话已经关了），用户 2026-11-01 指出。
-        boolean sessionActive = s.active();
-        if (sessionActive) {
-            scopeBadge(g, "需先关闭会话才能重置", x, resetHintY + 11, LEFT_BOTTOM);
+
+        // 属性池摘要：跟在重置按钮下面一行
+        int infoY = resetHintY + 12;
+        MultibodyNetworking.SessionConfig sc = s.sessionConfig();
+        String line;
+        if (sc == null) {
+            line = "本次会话：属性池无 · 保底按 config";
+        } else {
+            String attrs = sc.splitAttrs().isEmpty() ? "无" : String.join(", ", sc.splitAttrs());
+            line = "本次会话：属性池 " + attrs + String.format(" · 保底 血%.1f 速%.3f",
+                sc.floorMaxHealth(), sc.floorSpeed());
+        }
+        g.text(this.font, trim(line, avail), x, infoY, COLOR_DIM);
+
+        g.disableScissor();
+    }
+
+    /** 画一条分组标题：小字 + 右侧延伸的细线，比单纯加粗更容易扫到边界 */
+    private void drawHeader(GuiGraphicsExtractor g, String text, int x, int y, int avail) {
+        g.text(this.font, text, x, y, COLOR_HEADER);
+        int lineX = x + this.font.width(text) + 6;
+        int lineY = y + 4;
+        if (lineX < x + avail) {
+            g.fill(lineX, lineY, x + avail, lineY + 1, 0x40FFFFFF);
         }
     }
 
@@ -1342,6 +1341,24 @@ public final class PanelScreen extends Screen {
     public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent event, boolean doubleClick) {
         commitFocusedBox();
         return super.mouseClicked(event, doubleClick);
+    }
+
+    /**
+     * 鼠标滚轮：只有高级页内容超出可视区时才滚。
+     *
+     * <p>用户 2026-11-01：「即使真的超出了现在的高度，让玩家能用鼠标滚轮滚动就行」。
+     * 其他两页内容固定，不参与滚动。
+     */
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (tab == TAB_ADV) {
+            int maxScroll = Math.max(0, advContentH - advViewH);
+            if (maxScroll > 0) {
+                scrollOffset = Math.clamp(scrollOffset - (int) Math.round(scrollY * 12), 0, maxScroll);
+                return true;
+            }
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     @Override
