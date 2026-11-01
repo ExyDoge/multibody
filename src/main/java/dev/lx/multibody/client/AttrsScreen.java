@@ -38,14 +38,33 @@ public final class AttrsScreen extends Screen {
     private static final int COLOR_DIM = 0xFF8A8A94;
     private static final int COLOR_HINT = 0xFF6A6A76;
 
-    /** 最常用的可均分属性（点击即加入池子）。ID 都是 26.3 真实存在的。 */
+    /**
+     * 可均分的属性候选。
+     *
+     * <p>🔴 **判据不是「ID 存在」，是「玩家基值 ≠ 0 且不被原版覆写」**（用户 2026-11-01 纠正）：
+     * armor 这类属性的玩家基值本来就是 0，护甲全靠装备的 modifier 往上加——
+     * 把 0 分成 n 份还是 0，均分**没有任何意义**。luck 同理。
+     *
+     * <p>下面这些的基值是**游戏内 /attribute 实测**得到的（26.3）：
+     * <pre>
+     * jump_strength       0.42
+     * gravity             0.08
+     * scale               1.0
+     * safe_fall_distance  3.0
+     * block_break_speed   1.0
+     * attack_damage       2.0
+     * </pre>
+     *
+     * <p>⚠ movement_speed 也非 0 且有实际影响，但它属于「四项基础 cap」，
+     * 已在均分范围内，不需要也不应该重复列在这里。
+     */
     private static final String[][] PRESETS = {
-        {"attack_damage", "minecraft:attack_damage"},
-        {"armor", "minecraft:armor"},
-        {"knockback_res", "minecraft:knockback_resistance"},
-        {"attack_speed", "minecraft:attack_speed"},
-        {"luck", "minecraft:luck"},
-        {"max_absorption", "minecraft:max_absorption"},
+        {"攻击伤害", "minecraft:attack_damage"},
+        {"跳跃力度", "minecraft:jump_strength"},
+        {"重力", "minecraft:gravity"},
+        {"体型", "minecraft:scale"},
+        {"安全摔落", "minecraft:safe_fall_distance"},
+        {"破坏速度", "minecraft:block_break_speed"},
     };
 
     private net.minecraft.client.gui.components.EditBox attrBox;

@@ -90,6 +90,17 @@ public final class PanelScreen extends Screen {
     /** 一行临时提示（操作被拒绝时的原因）。下次成功操作自动清空 */
     private String banner;
 
+    // ——— 高级页双栏：左栏选分组，右栏显示对应控件 ———
+    private static final int ADV_GROUP_WORLD = 0;
+    private static final int ADV_GROUP_ATTR = 1;
+    private int advGroup = ADV_GROUP_WORLD;
+    private Button advWorldTab;
+    private Button advAttrTab;
+    /** 高级页"世界行为"分组里的控件（切到"属性"时隐藏） */
+    private final List<AbstractWidget> advWorldWidgets = new ArrayList<>();
+    /** 高级页"属性"分组里的控件 */
+    private final List<AbstractWidget> advAttrWidgets = new ArrayList<>();
+
     // —— 页签按钮 ——
     private final Button[] tabButtons = new Button[3];
 
@@ -356,19 +367,40 @@ public final class PanelScreen extends Screen {
         tabPlayWidgets.add(warnPlus);
 
         // ——— 数值输入框（玩法页）———
+        // 🔴 下界抬高时会"撞穿"上界。用户的实例：区间 [30,40] 改成 [90,100]，
+        //   先输入 90 → 90 > 40，如果直接下发就成了 [90,90] = 固定模式，随机模式当场丢失。
+        //   正确行为：**自动把上界顶到 下界+1**，保住随机模式，让玩家接着改上界。
         intervalMinBox = numberBox(1, MAX_INTERVAL, v -> {
             MultibodyNetworking.StatePayload s = MultibodyClient.state();
-            if (s != null) {
-                MultibodyClient.sendInterval(v, s.intervalMaxSec() > s.intervalMinSec()
-                    ? Math.max(v, s.intervalMaxSec()) : v);
+            if (s == null) {
+                return;
             }
+            int curMax = s.intervalMaxSec();
+            boolean random = curMax > s.intervalMinSec();
+            // 随机模式下，上界必须 > 新下界；不够就顶到 v+1（不超过上限）
+            int newMax = random ? Math.max(curMax, Math.min(v + 1, MAX_INTERVAL)) : v;
+            if (random && newMax <= v) {
+                // 下界已经顶到 MAX_INTERVAL，无法维持随机
+                banner = "下界已达上限 " + MAX_INTERVAL + " 秒，无法保持「随机」——先调小间隔";
+                return;
+            }
+            banner = null;
+            MultibodyClient.sendInterval(v, newMax);
         });
         intervalMaxBox = numberBox(1, MAX_INTERVAL, v -> {
             MultibodyNetworking.StatePayload s = MultibodyClient.state();
-            if (s != null && s.intervalMinSec() > 0) {
-                MultibodyClient.sendInterval(Math.min(v, s.intervalMinSec() == v ? v - 1 : s.intervalMinSec()),
-                    Math.max(v, s.intervalMinSec() + 1));
+            if (s == null) {
+                return;
             }
+            int curMin = s.intervalMinSec();
+            // 上界不能 <= 下界；撞上就把下界压到 v-1（同样为了保住随机模式）
+            int newMin = v <= curMin ? Math.max(1, v - 1) : curMin;
+            if (v <= 1) {
+                banner = "上界至少要 2 秒才能构成区间";
+                return;
+            }
+            banner = null;
+            MultibodyClient.sendInterval(newMin, v);
         });
         suppressBox = numberBox(0, 60,
             v -> MultibodyClient.stepGlobalInt(MultibodyNetworking.ActionPayload.GI_PULL_SUPPRESS,
@@ -428,6 +460,18 @@ public final class PanelScreen extends Screen {
             .tooltip(tip("把四项属性拨回原版默认，并清除分身残留数据。\n"
                 + "⚠ 需要先关闭会话；会弹二次确认。"))
             .build());
+        // 左栏两个分组按钮（高级页双栏的左半边）
+        advWorldTab = addRenderableWidget(Button.builder(
+                Component.literal("世界行为"), b -> setAdvGroup(ADV_GROUP_WORLD))
+            .tooltip(tip("改了就立刻影响这个存档的行为。"))
+            .build());
+        advAttrTab = addRenderableWidget(Button.builder(
+                Component.literal("属性"), b -> setAdvGroup(ADV_GROUP_ATTR))
+            .tooltip(tip("改的是下次开启会话时怎么摊分属性。"))
+            .build());
+        tabAdvWidgets.add(advWorldTab);
+        tabAdvWidgets.add(advAttrTab);
+
         attrsPageButton = addRenderableWidget(Button.builder(
                 Component.literal("属性池与保底…"), b -> MultibodyClient.openAttrsPage())
             .tooltip(tip("选择哪些属性参与均分、每份的保底值。\n改动只影响下次开启会话。"))
@@ -437,6 +481,16 @@ public final class PanelScreen extends Screen {
         tabAdvWidgets.add(debugButton);
         tabAdvWidgets.add(attrsPageButton);
         tabAdvWidgets.add(resetButton);
+        tabAdvWidgets.add(essenceBox);
+        // 分组归属：「世界行为」= 残渣 + 四个开关；「属性」= 属性池页 + 重置
+        advWorldWidgets.add(essenceMinus);
+        advWorldWidgets.add(essencePlus);
+        advWorldWidgets.add(essenceBox);
+        for (Button b : advancedBools) {
+            advWorldWidgets.add(b);
+        }
+        advAttrWidgets.add(attrsPageButton);
+        advAttrWidgets.add(resetButton);
 
         // ——— 底部 ———
         closeButton = addRenderableWidget(Button.builder(Component.literal("关闭"), b -> onClose())
@@ -445,6 +499,12 @@ public final class PanelScreen extends Screen {
 
         layoutWidgets();
         switchTab(tab);
+    }
+
+    /** 切换高级页的右栏分组 */
+    private void setAdvGroup(int group) {
+        this.advGroup = group;
+        onState();
     }
 
     private void switchTab(int idx) {
@@ -769,30 +829,45 @@ public final class PanelScreen extends Screen {
         place(warnBox, b + PM_W + 2, y, BOX_W, STEP_H);
         place(warnPlus, b + PM_W + 2 + BOX_W + 2, y, PM_W, STEP_H);
 
-        // ——— 高级页 ———
-        // 按「功能块」分三段，段间留 4~8px：
-        //   ① 残渣存在  ② 四个行为开关（2×2）  ③ 调试 + 属性池并排，最后一行是重置（危险操作隔开）
+        // ——— 高级页：双栏（左栏选分组，右栏出控件）———
+        // 用户原话：「左边选世界行为/属性，右边出现对应按钮，下面放调试模式开关」。
+        // 左栏固定 96px，右栏吃掉剩余宽度。
         y = contentTop;
-        int halfW = (rightEdge - x0 - 8) / 2;
-        place(essenceMinus, x0, y, PM_W, STEP_H);
-        place(essenceBox, x0 + PM_W + 2, y, BOX_W, STEP_H);
-        place(essencePlus, x0 + PM_W + 2 + BOX_W + 2, y, PM_W, STEP_H);
-        y += CONTROL_H + 4;
+        int advLeftW = 96;
+        int advLeftX = left + PAD;
+        int advRightX = advLeftX + advLeftW + 10;
+        int advRightW = rightEdge - advRightX;
+        int advTabH = STEP_H + 4;
 
-        for (int i = 0; i < 4; i++) {
-            int bx = x0 + (i % 2) * (halfW + 8);
-            int by = y + (i / 2) * (STEP_H + 6);
-            place(advancedBools[i], bx, by, halfW, STEP_H);
+        place(advWorldTab, advLeftX, y, advLeftW, advTabH);
+        place(advAttrTab, advLeftX, y + advTabH + 6, advLeftW, advTabH);
+
+        int ry = y;
+        if (advGroup == ADV_GROUP_WORLD) {
+            // 右栏：残渣存在 + 四个行为开关（2×2）
+            place(essenceMinus, advRightX, ry, PM_W, STEP_H);
+            place(essenceBox, advRightX + PM_W + 2, ry, BOX_W, STEP_H);
+            place(essencePlus, advRightX + PM_W + 2 + BOX_W + 2, ry, PM_W, STEP_H);
+            ry += CONTROL_H + 2;
+
+            int boolW = (advRightW - 8) / 2;
+            for (int i = 0; i < 4; i++) {
+                int bx = advRightX + (i % 2) * (boolW + 8);
+                int by = ry + (i / 2) * (STEP_H + 6);
+                place(advancedBools[i], bx, by, boolW, STEP_H);
+            }
+        } else {
+            // 右栏：属性池 与 重置（重置是危险操作，放在下面）
+            place(attrsPageButton, advRightX, ry, advRightW, STEP_H);
+            ry += STEP_H + 8;
+            place(resetButton, advRightX, ry, advRightW, STEP_H);
+            ry += STEP_H + 6;
         }
-        y += (STEP_H + 6) * 2 + 4;
+        resetHintY = ry;
 
-        place(debugButton, x0, y, halfW, STEP_H);
-        place(attrsPageButton, x0 + halfW + 8, y, halfW, STEP_H);
-        y += CONTROL_H + 4;
-
-        // 重置是危险操作：独占一行、宽度撑满
-        place(resetButton, x0, y, rightEdge - x0, STEP_H);
-        resetHintY = y + STEP_H + 4;
+        // 调试模式独立一行（横跨整个内容区）——它影响的不止界面
+        int debugY = contentTop + advTabH * 2 + 24;
+        place(debugButton, left + PAD, debugY, rightEdge - (left + PAD), STEP_H);
     }
 
     /**
@@ -921,7 +996,19 @@ public final class PanelScreen extends Screen {
                 && (randomMode || !isRandomOnlyWidget(w));
         }
         for (AbstractWidget w : tabAdvWidgets) {
-            w.visible = tab == TAB_ADV;
+            boolean onAdv = tab == TAB_ADV;
+            if (!onAdv) {
+                w.visible = false;
+                continue;
+            }
+            // 高级页内部还要按左栏分组过滤
+            if (advWorldWidgets.contains(w)) {
+                w.visible = advGroup == ADV_GROUP_WORLD;
+            } else if (advAttrWidgets.contains(w)) {
+                w.visible = advGroup == ADV_GROUP_ATTR;
+            } else {
+                w.visible = true; // 左栏 tab 自己、调试模式
+            }
         }
     }
 

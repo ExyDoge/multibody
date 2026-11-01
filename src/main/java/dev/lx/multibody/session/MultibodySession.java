@@ -856,6 +856,8 @@ public final class MultibodySession {
 
     private void switchTo(FakePlayerManager.FakeEntry target) {
         ServerPlayer fake = target.player();
+        dev.lx.multibody.Debug.info(self, "switchTo: self held={} target held={} (before swap)",
+            slotOf(self.getUUID()), slotOf(fake.getUUID()));
         finishActiveBody();
         swapHeldSlot(self.getUUID(), fake.getUUID());
         swapPlayerState(self, fake);
@@ -925,6 +927,8 @@ public final class MultibodySession {
     private void notifyDebug(String text) {
         if (dev.lx.multibody.net.MultibodyServerNet.debugHudOn(self.getUUID())) {
             self.sendOverlayMessage(Component.literal(text));
+            // 调试模式下同时写一行日志 —— 玩家看到提示，开发者事后能对着时间轴查
+            dev.lx.multibody.Debug.info(self, "{}", text);
         }
     }
 
