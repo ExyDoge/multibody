@@ -827,6 +827,8 @@ public final class MultibodySession {
         //   客户端跑了一帧预测，击退就彻底没了（用户实测：1.8.8 完全没击退）。
         //   → 直接把速度塞进传送包本身，不给依赖包序的机会。
         Vec3 velB0 = b.getDeltaMovement();
+        Multibody.LOGGER.info("[multibody] SWAP-DIAG before: selfVel={} targetVel={}",
+            a.getDeltaMovement(), velB0);
         a.connection.teleport(new net.minecraft.world.entity.PositionMoveRotation(
             new Vec3(b.getX(), b.getY(), b.getZ()), velB0, b.getYRot(), b.getXRot()),
             java.util.Set.of());
@@ -882,6 +884,8 @@ public final class MultibodySession {
         Vec3 velA = a.getDeltaMovement(), velB = b.getDeltaMovement();
         a.setDeltaMovement(velB);
         b.setDeltaMovement(velA);
+        Multibody.LOGGER.info("[multibody] SWAP-DIAG after: selfVel={} targetVel={}",
+            a.getDeltaMovement(), b.getDeltaMovement());
 
         // 经验（26.3 三个字段全 public）
         int lvlA = a.experienceLevel, lvlB = b.experienceLevel;

@@ -12,7 +12,8 @@
     "MixinServerGamePacketListenerImpl",
     "MixinItemEntity",
     "MixinInventory",
-    "MixinPlayerList"
+    "MixinPlayerList",
+    "MixinKnockbackDiag"
   ],
   "injectors": {
     "defaultRequire": 1
