@@ -4,7 +4,8 @@
   "version": "${version}",
   "name": "Multibody",
   "description": "Split one player into x bodies with evenly divided attributes; control rotates between them on a timer.",
-  "authors": ["lx"],
+  "authors": ["豆子ExyDoge"],
+  "license": "MIT",
   "environment": "*",
   "entrypoints": {
     "main": ["dev.lx.multibody.Multibody"],

@@ -3,6 +3,24 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
+## 2026-11-01 · GitHub 就绪：README / LICENSE / wrapper / 目录归位
+
+- **为什么**：用户决定把工程放到 GitHub。当前仓库缺三样"别人拿到手跑不起来或不敢用"的东西：
+  **没有 LICENSE**（法律上别人不能合法使用）、**没有 gradle wrapper**（依赖本机 `gradle-9.7.0` 解压版）、
+  **没有 README**（"怎么用"只存在于命令树和面板 tooltip 里，外人无从得知）。
+- **上下文影响**：
+  ①**文档三分定型**：`README.md` 给**下载的人**（是什么/怎么装/快捷键/命令/配置表/已知限制/许可）；
+  `DESIGN.md` 给**想改玩法的人**；`AGENTS.md` 给 **AI/维护者**。
+  内部维护文档（进展史 / 验收清单 / 本文）统一归 `docs/internal/`。
+  **判准：三份文档受众不同，内容一旦互相抄就会三处漂移。**
+  ②⚠ **`AGENTS.md` 必须留在工程根**——DSH 只加载「项目根 → 当前目录」沿途的 AGENTS.md，
+  挪进子目录就不会自动注入（实测：挪走后立刻收到 "Instructions removed" 提示）。移回去了。
+  ③**wrapper 生成需要跳过 URL 校验**：本机网络环境下 `gradle wrapper` 的 URL 探测会失败（14s 超时），
+  加 `--no-validate-url` 才能生成；生成后要把 `validateDistributionUrl=false` 从 properties 里删掉
+  （那是本次专用的绕行参数，不该带进仓库）。
+  ④`.gitignore` 补了 `runs/ logs/ crash-reports/ *.log` 与系统垃圾条目。
+  ⑤LICENSE 选 **MIT**（用户裁定）；作者署名用网名 **豆子ExyDoge**，`fabric.mod.json` 的 authors 同步。
+
 ## 2026-11-01 · AGENTS.md 拆分为「规则 + 进展史」
 
 - **为什么**：AGENTS.md 已 84 KB，**超出工作区注入预算（64 KB）正在被截断**——

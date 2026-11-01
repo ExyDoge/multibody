@@ -2,8 +2,9 @@
 
 > 工程记忆：规则 / 判准 / 当前状态只记这里。工作区级规则见上级 AGENTS.md 与根 AGENTS.md。
 > - 设计全文（玩法 / 架构 / 里程碑定版）：[DESIGN.md](DESIGN.md)，**改玩法先读它**。
-> - 逐版本改动记录与真因：[docs/progress-log.md](docs/progress-log.md)，**查"某一版为什么改"时读它**。
-> - 验收清单（A–L 74 项）：[docs/acceptance-1.8.4.md](docs/acceptance-1.8.4.md)。
+> - 逐版本改动记录与真因：[docs/internal/progress-log.md](docs/internal/progress-log.md)，**查"某一版为什么改"时读它**。
+> - 验收清单（A–L 74 项）：[docs/internal/acceptance-1.8.4.md](docs/internal/acceptance-1.8.4.md)。
+> - 面向 GitHub 访客的说明：[README.md](README.md)（**发布前检查它是否与实际一致**）。
 >
 > **写进展的规矩**：**结论（可复用的判准）写本文件「可复用的判准」一节，过程写 progress-log.md。**
 > 两层都写会让本文件重新长回 84 KB、超出注入预算被截断。
@@ -197,7 +198,7 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 可复用的判准（踩出来的，改代码前先扫一遍）
 
-> 每条都是**真实 bug 换来的**，括号里是首次踩到的版本。详细过程见 `docs/progress-log.md`。
+> 每条都是**真实 bug 换来的**，括号里是首次踩到的版本。详细过程见 `docs/internal/progress-log.md`。
 
 ### 时序：谁先跑
 
@@ -280,7 +281,7 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 当前状态与方向（2026-11-01）
 
-- **基础功能全部验收通过**：`docs/acceptance-1.8.4.md` 的 A–L 共 74 项全过
+- **基础功能全部验收通过**：`docs/internal/acceptance-1.8.4.md` 的 A–L 共 74 项全过
   （中途修了 C6 幽灵屏障 / D5 击退 / K2 面板命令 / K8-K9 崩溃 四处）。
 - **最终版 `1.8.12+26.3`**，已装进实例 `D:\.minecraft\versions\26.3-Fabric 0.19.5`。
 - **下一步方向（用户 2026-11-01 定）**：基础功能已完整，后续主要往

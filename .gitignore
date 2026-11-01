@@ -6,3 +6,13 @@ out/
 *.iml
 stub-mappings.jar
 .mimosa/
+
+# mod 运行目录（dev 环境 / 一键跑）
+runs/
+logs/
+crash-reports/
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
+*.log
