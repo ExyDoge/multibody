@@ -64,6 +64,7 @@ public class Multibody implements ModInitializer {
             MultibodyHunger.clearAll();
             MultibodyCapacity.clearAll();
             MultibodyFall.clearAll();
+            dev.lx.multibody.session.MultibodyKnockback.clearAll();
         });
         // owner 中途退出世界：会话挂起（状态落盘、下次进世界原样恢复），不留悬空引用。
         // ⚠ DISCONNECT 回调跑在 Netty IO 线程上：挂起要动实体列表 / tab / 存盘，

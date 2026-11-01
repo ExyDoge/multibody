@@ -398,6 +398,7 @@ public final class FakePlayerManager {
         dev.lx.multibody.session.MultibodyHunger.clear(fake.getUUID());
         dev.lx.multibody.session.MultibodyCapacity.clear(fake.getUUID());
         dev.lx.multibody.session.MultibodyFall.clear(fake.getUUID());
+        dev.lx.multibody.session.MultibodyKnockback.clear(fake.getUUID());
         // ⚠ 顺序铁律：PlayerList.remove 内部会 save(fake)，MixinPlayerList 靠 isFake 跳过假人存盘。
         // 必须等 remove 返回后再摘 FAKE_UUIDS；调用方若已 forget 提前摘过，这里补回来。
         FAKE_UUIDS.add(fake.getUUID());

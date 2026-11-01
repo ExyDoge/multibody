@@ -832,7 +832,13 @@ public final class MultibodySession {
         //   会把 b 清成 0。中途重新读 b.getDeltaMovement() 只会读到 0——
         //   1.8.10 的日志实测：击退速度 (-1.6, 0.46, 0.017) 到第 836 行就被抹平了。
         Vec3 snapVelA = a.getDeltaMovement();
-        Vec3 snapVelB = b.getDeltaMovement();
+        // 目标身体的击退速度：优先取「击退刚生效那一刻」的存档。
+        // 假人排在 PlayerList 里，每 tick 会被 travel() 跑一次，把击退速度积分成位移——
+        // 到 END_SERVER_TICK 换身时读到的往往只剩残值（近战尤其明显，弓的命中晚于 PlayerList.tick 所以躲过了）。
+        Vec3 stashed = MultibodyKnockback.take(b.getUUID());
+        Vec3 snapVelB = stashed != null && stashed.lengthSqr() > b.getDeltaMovement().lengthSqr()
+            ? stashed
+            : b.getDeltaMovement();
         a.connection.teleport(new net.minecraft.world.entity.PositionMoveRotation(
             new Vec3(b.getX(), b.getY(), b.getZ()), snapVelB, b.getYRot(), b.getXRot()),
             java.util.Set.of());

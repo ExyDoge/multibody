@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.8.11+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.8.12+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,20 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.8.12，击退被 travel 提前吃掉：近战 vs 投射物）**：1.8.11 修好后弓正常、
+  近战偏小。回看探针日志发现同一秒两次攻击的差异：弓那次 `targetVel=(-1.6, 0.46, 0.017)` 完整；
+  剑那次 `strength=0.4` 明明施加了，但 `targetVel=(0, -0.078, 0)` 水平分量已经没了。
+  - 🔴 **假人不在 ServerConnectionListener 里，但它在 `PlayerList` 里** →
+    `MinecraftServer.tickChildren` 每 tick 都会替它跑 `connection.tick()`
+    （`tickPlayer → doTick → travel`），把击退速度积分成位移。
+    `FakePlayerManager::tick` 那次"手动驱动"只是**重复驱动**，不是唯一驱动源。
+  - **近战 vs 投射物的差异**：近战击退在处理攻击包时写进去（早于 `PlayerList.tick`）→ 被 travel 吃掉；
+    弓的命中发生在关卡 tick 里的箭更新（晚于 `PlayerList.tick`）→ 速度还在。
+  - 修 = `LivingEntity.knockback` TAIL 处把假人那一刻的速度存档（`MultibodyKnockback`），
+    换身时取"存档 vs 当前值"里较大的。**"换身继承速度"不能读"当时的速度"——
+    那个速度可能已经被物理跑掉了，要读"事件发生那一刻记下来的速度"。**
+  - 5 参重载委托到 6 参，只 hook 6 参即可覆盖默认击退 + 附魔加成两条路径。
 
 - **2026-11-01（1.8.11，击退被自己那次位置同步清零）→ 诊断日志定位**：1.8.9/1.8.10 两版没解决，
   用户补了「**普通挥拳和剑的击退也是 0**」——彻底为零只能是 `knockback` 里 `strength*(1-resist)<=0` 早退。
