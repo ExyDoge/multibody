@@ -192,7 +192,7 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
 
 ## 进展
 
-- **2026-11-01（1.8.3，份数屏按钮撑满整屏）**：
+- **2026-11-01（1.8.3，份数屏按钮撑满整屏）→ 已验收通过**：
   🔴 `AbstractWidget.setRectangle(int,int,int,int)` 的参数顺序是 **(width, height, x, y)**，不是 (x,y,w,h)
   （字节码实证：内部先 `setSize(a,b)` 再 `setPosition(c,d)`）。我把坐标当尺寸传进去 →
   按钮被撑成几百像素盖满屏幕（首测截图：整屏灰块 + 只剩"取消"两个字）。
@@ -200,7 +200,7 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   **判准：位置/尺寸混在一起的多参 API，先 javap -c 看它内部调 setSize 还是 setPosition；
   能分开写就分开写，参数名就是语义。**
 
-- **2026-11-01（1.8.2，份数选择改滑块）**：
+- **2026-11-01（1.8.2，份数选择改滑块）→ 随 1.8.3 一并验收通过**：
   ①`CountScreen` 从 8 行列表改成**整数滑块（1–8）+ 下方实时重算的数据行**（每具生命/饥饿/格数/移速，
   绿/白/橙三档配色）+「合计」行证明总量守恒。
   ②**预览与执行分离**：`applyValue()` 只改本地 `selected`，**真正摊分只在「确定」时发生**——
