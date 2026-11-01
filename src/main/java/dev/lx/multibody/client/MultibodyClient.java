@@ -67,6 +67,12 @@ public final class MultibodyClient implements ClientModInitializer {
         // 断线清空快照：否则退回主菜单后 HUD 还挂着上一局的数字
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> state = null);
 
+        // 进世界后把本地状态同步给服务端一次（否则服务端不知道调试 HUD 开没开）
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            // 稍等一下再报：JOIN 时 payload 通道可能还没完全就绪
+            client.execute(() -> reportClientState());
+        });
+
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (pendingOpenPanel) {
                 pendingOpenPanel = false;
@@ -171,6 +177,21 @@ public final class MultibodyClient implements ClientModInitializer {
     }
 
     /**
+     * 设置切换周期。
+     *
+     * <p>⚠ **min == max 就发 fixed，min < max 才发 random** —— 服务端据此决定是否走随机分支。
+     * 这样「固定/随机」不需要一个额外布尔，避免它和「切换顺序」那个同名概念搞混（1.9.0 踩过）。
+     */
+    static void sendInterval(int minSec, int maxSec) {
+        int lo = Math.max(1, minSec);
+        int hi = Math.max(lo, maxSec);
+        sendCommand(lo == hi
+            ? "multibody interval fixed " + lo
+            : "multibody interval random " + lo + " " + hi);
+        request();
+    }
+
+    /**
      * 步进一个全局整型键。
      * ⚠ delta 编进 arg 的高位（0..255 无符号），不走字符串——协议里只有 int arg 这一条通道。
      */
@@ -206,6 +227,7 @@ public final class MultibodyClient implements ClientModInitializer {
     static void toggleDebugHud() {
         debugHud = !debugHud;
         saveClientConfig();
+        reportClientState();
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null) {
             mc.player.sendOverlayMessage(net.minecraft.network.chat.Component.literal(
@@ -223,6 +245,17 @@ public final class MultibodyClient implements ClientModInitializer {
     static MultibodyNetworking.BodyView self() {
         MultibodyNetworking.StatePayload s = state;
         return s != null && s.active() && !s.bodies().isEmpty() ? s.bodies().get(0) : null;
+    }
+
+    /**
+     * 把纯客户端的状态上报给服务端（目前只有调试 HUD 开关）。
+     *
+     * <p>用途：动作提示（"→ 已切到 m2"）平时是噪音，只在排查时有用。
+     * 开关存在客户端 config 里，服务端拿不到，所以主动上报一次让它缓存。
+     */
+    static void reportClientState() {
+        sendAction(MultibodyNetworking.ActionPayload.ACTION_REPORT_CLIENT_STATE,
+            debugHud ? 1 : 0);
     }
 
     private static Path clientConfigFile() {

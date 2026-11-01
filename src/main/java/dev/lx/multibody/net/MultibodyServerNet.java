@@ -95,6 +95,14 @@ public final class MultibodyServerNet {
                         cfg.setBool(key, !currentGlobalBool(cfg, payload.arg()));
                     }
                 }
+                // 客户端上报调试 HUD 开关：服务端据此决定要不要发动作提示
+                case MultibodyNetworking.ActionPayload.ACTION_REPORT_CLIENT_STATE -> {
+                    if (payload.arg() == 1) {
+                        DEBUG_HUD.add(player.getUUID());
+                    } else {
+                        DEBUG_HUD.remove(player.getUUID());
+                    }
+                }
                 default -> { /* REFRESH 与未知动作：只回推状态 */ }
             }
         } catch (Throwable t) {
@@ -150,6 +158,18 @@ public final class MultibodyServerNet {
     private static final java.util.Map<java.util.UUID, MultibodyNetworking.StatePayload> LAST =
         new java.util.HashMap<>();
 
+    /**
+     * 客户端调试 HUD 是否开启（客户端启动 / 切换时上报）。
+     *
+     * <p>为什么服务端要知道：动作类提示（"→ 已切到 m2"）平时是噪音，只在排查时才有用。
+     * 开关本身存在**客户端** config 里，服务端拿不到，所以由客户端主动上报一次缓存到这里。
+     */
+    private static final java.util.Set<java.util.UUID> DEBUG_HUD = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    public static boolean debugHudOn(java.util.UUID player) {
+        return DEBUG_HUD.contains(player);
+    }
+
     /** 把当前会话状态推给该玩家（没有会话也推一份 active=false，面板据此显示"未启用"） */
     public static void push(ServerPlayer player) {
         if (!ServerPlayNetworking.canSend(player, MultibodyNetworking.StatePayload.TYPE)) {
@@ -165,6 +185,7 @@ public final class MultibodyServerNet {
     /** 玩家离开：清掉他的缓存，避免 UUID 复用时误判"没变化" */
     public static void forget(java.util.UUID player) {
         LAST.remove(player);
+        DEBUG_HUD.remove(player);
     }
 
     /**

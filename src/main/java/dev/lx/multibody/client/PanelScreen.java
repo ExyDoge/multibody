@@ -4,6 +4,7 @@ import dev.lx.multibody.net.MultibodyNetworking;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
@@ -33,10 +34,25 @@ import java.util.List;
  * 不写死像素——GUI scale 改的是逻辑分辨率。
  */
 public final class PanelScreen extends Screen {
-    private static final int PANEL_W = 348;
-    private static final int PAD = 10;
+    /** 面板宽：从「最长一行内容能放下」反推，不靠猜——见 {@link #LAYOUT} */
+    private static final int PANEL_W = 420;
+    private static final int PAD = 12;
+    /** 左侧标签列宽（"切换周期" 4 字 + 余量） */
+    private static final int LABEL_W = 72;
+    /** 数值控件区起始 x 相对 left+PAD 的偏移 = LABEL_W */
+    private static final int LAYOUT = LABEL_W;
     private static final int BTN_H = 20;
-    private static final int STEP_H = 16;
+    private static final int STEP_H = 18;
+    /** 段按钮（固定/随机/轮转…）宽度：2 字 + 边距，从 font 反推太窄，固定一个够用的值 */
+    private static final int SEG_W = 52;
+    /** ± 小按钮宽度 */
+    private static final int PM_W = 20;
+    /** 数值显示区宽度（"600 秒" / "（固定）"） */
+    private static final int VAL_W = 64;
+    /** 数字输入框宽度：够放 4 位数 + 内边距 */
+    private static final int BOX_W = 46;
+    /** 控件之间的固定间距 */
+    private static final int GAP = 4;
     private static final int ROW_H = 13;
     private static final int CONTROL_H = 18;
 
@@ -94,6 +110,19 @@ public final class PanelScreen extends Screen {
     private Button closeButton;
 
     /** 每页的 widget，切换页签时统一显示/隐藏——避免"看不见但还能点"的幽灵按钮 */
+    // 数值输入框（EditBox）：**直接键入**，不用一下一下点 ±。
+    // 用户 2026-11-01：「最好给每一个能调数值的东西留一个手动键入数值的方法，
+    // 现在这个数值控制有点反人类，太累了」。± 保留做微调。
+    private EditBox intervalMinBox;
+    private EditBox intervalMaxBox;
+    private EditBox suppressBox;
+    private EditBox warnBox;
+    private EditBox essenceBox;
+    private int intervalSepX;
+    private int resetHintY;
+    /** 正在向输入框回填服务端值时置位，避免 responder 又发一轮命令（自我循环） */
+    private boolean syncing;
+
     private final List<AbstractWidget> tabStatusWidgets = new ArrayList<>();
     private final List<AbstractWidget> tabPlayWidgets = new ArrayList<>();
     private final List<AbstractWidget> tabAdvWidgets = new ArrayList<>();
@@ -149,9 +178,11 @@ public final class PanelScreen extends Screen {
         int bodyRows = active ? s.bodies().size() : 1;
 
         int contentH = switch (tab) {
-            case TAB_STATUS -> 30 + bodyRows * ROW_H + 6;
-            case TAB_PLAY -> 6 * CONTROL_H + 12;
-            default -> 10 * CONTROL_H + 14;
+            case TAB_STATUS -> 30 + bodyRows * ROW_H + 8;
+            // 玩法页：6 行控件 + 一行作用域说明
+            case TAB_PLAY -> 6 * CONTROL_H + 16;
+            // 高级页：残渣 1 行 + 布尔 2 行 + 调试 1 行 + 重置 1 行 + 说明 3 行
+            default -> CONTROL_H * 5 + 46;
         };
         int ph = PAD + 14 + 16 + 8 + contentH + 8 + BTN_H + 8 + PAD;
         int pw = Math.min(PANEL_W, Math.max(240, this.width - 30));
@@ -295,6 +326,38 @@ public final class PanelScreen extends Screen {
         tabPlayWidgets.add(warnMinus);
         tabPlayWidgets.add(warnPlus);
 
+        // ——— 数值输入框（玩法页）———
+        intervalMinBox = numberBox(1, 600, v -> {
+            MultibodyNetworking.StatePayload s = MultibodyClient.state();
+            if (s != null) {
+                MultibodyClient.sendInterval(v, s.intervalMaxSec() > s.intervalMinSec()
+                    ? Math.max(v, s.intervalMaxSec()) : v);
+            }
+        });
+        intervalMaxBox = numberBox(1, 600, v -> {
+            MultibodyNetworking.StatePayload s = MultibodyClient.state();
+            if (s != null && s.intervalMinSec() > 0) {
+                MultibodyClient.sendInterval(Math.min(v, s.intervalMinSec() == v ? v - 1 : s.intervalMinSec()),
+                    Math.max(v, s.intervalMinSec() + 1));
+            }
+        });
+        suppressBox = numberBox(0, 60,
+            v -> MultibodyClient.stepGlobalInt(MultibodyNetworking.ActionPayload.GI_PULL_SUPPRESS,
+                v - currentGlobalInt(MultibodyNetworking.ActionPayload.GI_PULL_SUPPRESS)));
+        warnBox = numberBox(0, 60,
+            v -> MultibodyClient.stepGlobalInt(MultibodyNetworking.ActionPayload.GI_WARN_SECONDS,
+                v - currentGlobalInt(MultibodyNetworking.ActionPayload.GI_WARN_SECONDS)));
+        tabPlayWidgets.add(intervalMinBox);
+        tabPlayWidgets.add(intervalMaxBox);
+        tabPlayWidgets.add(suppressBox);
+        tabPlayWidgets.add(warnBox);
+
+        // ——— 数值输入框（高级页）———
+        essenceBox = numberBox(0, 3600,
+            v -> MultibodyClient.stepGlobalInt(MultibodyNetworking.ActionPayload.GI_ESSENCE_DESPAWN,
+                v - currentGlobalInt(MultibodyNetworking.ActionPayload.GI_ESSENCE_DESPAWN)));
+        tabAdvWidgets.add(essenceBox);
+
         // ——— 高级页 ———
         essenceMinus = addRenderableWidget(Button.builder(Component.literal("−"),
                 b -> stepGlobalInt(MultibodyNetworking.ActionPayload.GI_ESSENCE_DESPAWN, -30))
@@ -363,11 +426,9 @@ public final class PanelScreen extends Screen {
     private void setIntervalMode(boolean random) {
         MultibodyNetworking.StatePayload s = MultibodyClient.state();
         int min = s == null ? 15 : Math.max(1, s.intervalMinSec());
-        int max = s == null ? 30 : Math.max(min, s.intervalMaxSec());
-        MultibodyClient.sendCommand(random
-            ? "multibody interval random " + min + " " + Math.max(min + 1, max)
-            : "multibody interval fixed " + min);
-        MultibodyClient.request();
+        int max = s == null ? 30 : Math.max(min + 1, s.intervalMaxSec());
+        // 切到随机时若上下限相等，自动撑开一个区间，否则「随机」和「固定」没区别
+        MultibodyClient.sendInterval(min, random ? Math.max(min + 1, max) : min);
     }
 
     private void stepInterval(int dir) {
@@ -375,13 +436,18 @@ public final class PanelScreen extends Screen {
         if (s == null) {
             return;
         }
-        int step = Math.max(1, (hasShiftDown() ? 5 : 1));
-        int base = s.global().randomOrder() ? s.intervalMinSec() : s.intervalMinSec();
-        int v = Math.clamp(base + dir * step, 1, 600);
-        MultibodyClient.sendCommand(s.global().randomOrder()
-            ? "multibody interval random " + v + " " + Math.max(v, s.intervalMaxSec())
-            : "multibody interval fixed " + v);
-        MultibodyClient.request();
+        // 🔴 模式判据是 **intervalMax > intervalMin**，不是 global().randomOrder()——
+        //   后者是「切换顺序：轮转/随机」，与「周期是固定/随机」是两个互不相干的开关。
+        //   1.9.0 首测踩过：拿 randomOrder 当判据 → 顺序设成随机后，调间隔会把周期也顶成随机。
+        boolean randomMode = s.intervalMaxSec() > s.intervalMinSec();
+        int step = hasShiftDown() ? 5 : 1;
+        int v = Math.clamp(s.intervalMinSec() + dir * step, 1, 600);
+        if (randomMode) {
+            int max = Math.max(v, s.intervalMaxSec());
+            MultibodyClient.sendInterval(v, max);
+        } else {
+            MultibodyClient.sendInterval(v, v);
+        }
     }
 
     private void stepIntervalMax(int dir) {
@@ -389,10 +455,9 @@ public final class PanelScreen extends Screen {
         if (s == null) {
             return;
         }
-        int step = Math.max(1, (hasShiftDown() ? 5 : 1));
-        int max = Math.clamp(s.intervalMaxSec() + dir * step, s.intervalMinSec(), 600);
-        MultibodyClient.sendCommand("multibody interval random " + s.intervalMinSec() + " " + max);
-        MultibodyClient.request();
+        int step = hasShiftDown() ? 5 : 1;
+        int max = Math.clamp(s.intervalMaxSec() + dir * step, s.intervalMinSec() + 1, 600);
+        MultibodyClient.sendInterval(s.intervalMinSec(), max);
     }
 
     private static void setOrder(boolean random) {
@@ -415,6 +480,85 @@ public final class PanelScreen extends Screen {
 
     private static void toggleGlobalBool(int keyId) {
         MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_TOGGLE_GLOBAL_BOOL, keyId);
+    }
+
+    /**
+     * 造一个只接受数字的输入框，失焦或回车时提交。
+     *
+     * <p>为什么用 {@code EditBox} 而不是滑块：周期范围 1–600 秒，滑块拖不到精确值，
+     * 而且纵向空间更贵。± 按钮保留做微调，输入框负责"一下跳到某个值"。
+     */
+    private EditBox numberBox(int min, int max, java.util.function.IntConsumer onCommit) {
+        EditBox box = new EditBox(this.font, 0, 0, VAL_W, STEP_H, Component.literal(""));
+        box.setMaxLength(4);
+        // ⚠ 26.3 的 EditBox **没有 setFilter**（只有 addFormatter，那是改"怎么显示"不是"能不能输入"）。
+        //   非数字校验只能放在 responder 里：解析失败的半成品直接不提交。
+        box.setResponder(text -> {
+            if (syncing || text.isEmpty()) {
+                return;
+            }
+            try {
+                int v = Integer.parseInt(text);
+                if (v >= min && v <= max) {
+                    onCommit.accept(v);
+                }
+            } catch (NumberFormatException ignored) {
+                // 输入过程中的半成品（比如刚删掉一位）不提交
+            }
+        });
+        return box;
+    }
+
+    /**
+     * 把服务端快照回填进输入框。
+     *
+     * <p>🔴 {@code syncing} 必须包住整个回填过程：{@code EditBox.setValue} 会触发 responder，
+     * responder 又会发命令改服务端，服务端再推新快照 → 回填 → 无限循环。
+     * 这是"UI ↔ 数据双向绑定"的经典坑。
+     */
+    private void syncBoxes(MultibodyNetworking.StatePayload s, MultibodyNetworking.GlobalView g) {
+        if (s == null || g == null) {
+            return;
+        }
+        syncing = true;
+        try {
+            setBox(intervalMinBox, s.intervalMinSec());
+            setBox(intervalMaxBox, s.intervalMaxSec() > s.intervalMinSec() ? s.intervalMaxSec() : -1);
+            setBox(suppressBox, g.damagePullSuppressSec());
+            setBox(warnBox, g.warnSeconds());
+            setBox(essenceBox, g.essenceDespawnSec());
+        } finally {
+            syncing = false;
+        }
+    }
+
+    private void setBox(EditBox box, int value) {
+        if (box == null) {
+            return;
+        }
+        // 保持焦点时不回填：玩家可能正打到一半，被覆盖会很难受
+        if (box.isFocused()) {
+            return;
+        }
+        String text = value < 0 ? "" : Integer.toString(value);
+        if (!text.equals(box.getValue())) {
+            box.setValue(text);
+        }
+    }
+
+    /** 当前某个全局整型键的值（用于算出"改成目标值需要 step 多少"） */
+    private static int currentGlobalInt(int keyId) {
+        MultibodyNetworking.StatePayload s = MultibodyClient.state();
+        if (s == null) {
+            return 0;
+        }
+        MultibodyNetworking.GlobalView g = s.global();
+        return switch (keyId) {
+            case MultibodyNetworking.ActionPayload.GI_WARN_SECONDS -> g.warnSeconds();
+            case MultibodyNetworking.ActionPayload.GI_PULL_SUPPRESS -> g.damagePullSuppressSec();
+            case MultibodyNetworking.ActionPayload.GI_ESSENCE_DESPAWN -> g.essenceDespawnSec();
+            default -> 0;
+        };
     }
 
     private static boolean hasShiftDown() {
@@ -453,56 +597,77 @@ public final class PanelScreen extends Screen {
         place(switchButton, left + PAD + bw + gap, bottomY - BTN_H - 6, bw, BTN_H);
         place(disableButton, left + PAD + (bw + gap) * 2, bottomY - BTN_H - 6, bw, BTN_H);
 
-        // ——— 玩法页：全宽行，每行一个控件组 ———
+        // ——— 玩法页 ———
+        // 布局铁律（1.9.0 实测「字体溢出」后重定）：所有控件从 x0 起**顺序累加**，
+        // 每段宽度都是常量（SEG_W / PM_W / VAL_W），绝不用「x0 + 魔法偏移」——
+        // 那种写法在文案或字号变化后会立刻撞在一起。
         int y = contentTop;
-        int lblW = 62;
-        int segW = 40;
-        int stepW = 16;
-        int valW = 42;
-        int x0 = left + PAD + lblW;
-        // 1 周期模式
-        place(intervalFixedButton, x0, y, segW, STEP_H);
-        place(intervalRandomButton, x0 + segW + 3, y, segW, STEP_H);
+        int x0 = left + PAD + LABEL_W;
+        int rightEdge = left + pw - PAD;
+
+        // 第 1 行：周期模式（固定 / 随机）
+        place(intervalFixedButton, x0, y, SEG_W, STEP_H);
+        place(intervalRandomButton, x0 + SEG_W + GAP, y, SEG_W, STEP_H);
         y += CONTROL_H;
-        // 2 周期值
-        place(intervalMinus, x0, y, stepW, STEP_H);
-        place(intervalPlus, x0 + stepW + valW + 3, y, stepW, STEP_H);
-        // 随机上限的两个步进放在右边
-        int rx = x0 + stepW * 2 + valW + 26;
-        place(intervalMaxMinus, rx, y, stepW, STEP_H);
-        place(intervalMaxPlus, rx + stepW + valW + 3, y, stepW, STEP_H);
+
+        // 第 2 行：间隔 [−] [输入框] [+]  ～  [−] [输入框] [+]
+        int cx = x0;
+        place(intervalMinus, cx, y, PM_W, STEP_H);
+        cx += PM_W + 2;
+        place(intervalMinBox, cx, y, BOX_W, STEP_H);
+        cx += BOX_W + 2;
+        place(intervalPlus, cx, y, PM_W, STEP_H);
+        cx += PM_W + 8;
+        intervalSepX = cx;
+        cx += 12;
+        place(intervalMaxMinus, cx, y, PM_W, STEP_H);
+        cx += PM_W + 2;
+        place(intervalMaxBox, cx, y, BOX_W, STEP_H);
+        cx += BOX_W + 2;
+        place(intervalMaxPlus, cx, y, PM_W, STEP_H);
         y += CONTROL_H;
-        // 3 顺序
-        place(orderTurnButton, x0, y, segW, STEP_H);
-        place(orderRandomButton, x0 + segW + 3, y, segW, STEP_H);
+
+        // 第 3~5 行：三组分段按钮
+        place(orderTurnButton, x0, y, SEG_W, STEP_H);
+        place(orderRandomButton, x0 + SEG_W + GAP, y, SEG_W, STEP_H);
         y += CONTROL_H;
-        // 4 死亡路线
-        place(reviveOnButton, x0, y, segW, STEP_H);
-        place(reviveOffButton, x0 + segW + 3, y, segW, STEP_H);
+        place(reviveOnButton, x0, y, SEG_W, STEP_H);
+        place(reviveOffButton, x0 + SEG_W + GAP, y, SEG_W, STEP_H);
         y += CONTROL_H;
-        // 5 救场
-        place(pullOnButton, x0, y, segW, STEP_H);
-        place(pullOffButton, x0 + segW + 3, y, segW, STEP_H);
+        place(pullOnButton, x0, y, SEG_W, STEP_H);
+        place(pullOffButton, x0 + SEG_W + GAP, y, SEG_W, STEP_H);
         y += CONTROL_H;
-        // 6 救场冷却 + 预警（两列）
-        place(suppressMinus, x0, y, stepW, STEP_H);
-        place(suppressPlus, x0 + stepW + valW + 3, y, stepW, STEP_H);
-        place(warnMinus, x0 + stepW * 2 + valW + 26, y, stepW, STEP_H);
-        place(warnPlus, x0 + stepW * 3 + valW * 2 + 29, y, stepW, STEP_H);
+
+        // 第 6 行：冷却 + 预警（两组，各占一半）
+        int half = (rightEdge - x0 - 8) / 2;
+        int a = x0;
+        place(suppressMinus, a, y, PM_W, STEP_H);
+        place(suppressBox, a + PM_W + 2, y, BOX_W, STEP_H);
+        place(suppressPlus, a + PM_W + 2 + BOX_W + 2, y, PM_W, STEP_H);
+        int b = x0 + half + 8;
+        place(warnMinus, b, y, PM_W, STEP_H);
+        place(warnBox, b + PM_W + 2, y, BOX_W, STEP_H);
+        place(warnPlus, b + PM_W + 2 + BOX_W + 2, y, PM_W, STEP_H);
 
         // ——— 高级页 ———
         y = contentTop;
-        place(essenceMinus, left + PAD + lblW, y, stepW, STEP_H);
-        place(essencePlus, left + PAD + lblW + stepW + valW + 3, y, stepW, STEP_H);
+        place(essenceMinus, x0, y, PM_W, STEP_H);
+        place(essenceBox, x0 + PM_W + 2, y, BOX_W, STEP_H);
+        place(essencePlus, x0 + PM_W + 2 + BOX_W + 2, y, PM_W, STEP_H);
         y += CONTROL_H;
-        int boolW = 96;
+
+        // 四个布尔开关：两列排（比竖排 5 行更省纵向空间，也不会像单列那样显得空）
+        int boolW = (rightEdge - x0 - 8) / 2;
         for (int i = 0; i < 4; i++) {
-            place(advancedBools[i], left + PAD + lblW, y, boolW, STEP_H);
-            y += CONTROL_H;
+            int bx = x0 + (i % 2) * (boolW + 8);
+            int by = y + (i / 2) * CONTROL_H;
+            place(advancedBools[i], bx, by, boolW, STEP_H);
         }
-        place(debugButton, left + PAD + lblW, y, boolW, STEP_H);
+        y += CONTROL_H * 2;
+        place(debugButton, x0, y, boolW, STEP_H);
         y += CONTROL_H;
-        place(resetButton, left + PAD, y + 6, 132, STEP_H);
+        place(resetButton, x0, y, boolW * 2 + 8, STEP_H);
+        resetHintY = y + STEP_H + 4;
     }
 
     /**
@@ -732,7 +897,9 @@ public final class PanelScreen extends Screen {
             if (isSelf) {
                 g.text(this.font, "▶", left + PAD, rowY, COLOR_GOOD);
             }
-            String name = isSelf ? "你" : "m" + v.slot();
+            // 标签 = **这具身体的编号**（不是行的位置）。换身后 slot 0 那行可能装着 m1，
+            // 用行位置当标签会显示成 "m0"（用户实测）。
+            String name = isSelf ? "你" : (v.slot() == 0 ? "你" : "m" + v.slot());
             g.text(this.font, name, left + PAD + markerW, rowY,
                 v.reviving() ? COLOR_DIM : (isSelf ? COLOR_GOOD : COLOR_TEXT));
             if (v.reviving()) {
@@ -760,41 +927,26 @@ public final class PanelScreen extends Screen {
         MultibodyNetworking.GlobalView gv = s.global();
         boolean random = s.intervalMaxSec() > s.intervalMinSec();
         int x = left + PAD;
-        // 每行左侧标签，右侧宽度刚好留到卡片内边界
+
+        // 行标签与行 y 一一对应（与 layoutWidgets 的累加顺序一致）
         label(g, "切换周期", x, y + CONTROL_H * 0);
-        label(g, random ? "  范围" : "  间隔", x, y + CONTROL_H * 1);
+        label(g, "间隔", x, y + CONTROL_H * 1);
         label(g, "切换顺序", x, y + CONTROL_H * 2);
         label(g, "死亡路线", x, y + CONTROL_H * 3);
         label(g, "受伤救场", x, y + CONTROL_H * 4);
-        label(g, "冷却", x, y + CONTROL_H * 5 - 2);
+        label(g, "冷却", x, y + CONTROL_H * 5);
+        label(g, "预警", x + (pw - PAD * 2 - LABEL_W - 8) / 2 + 8, y + CONTROL_H * 5);
 
-        // 数值文本（按钮之间的空隙）
-        int lblW = 62;
-        int x0 = left + PAD + lblW;
-        int stepW = 16, valW = 42;
-        g.centeredText(this.font, Component.literal(s.intervalMinSec() + " 秒"),
-            x0 + stepW + valW / 2 + 1, y + CONTROL_H + 4, COLOR_TEXT);
-        int rx = x0 + stepW * 2 + valW + 26;
-        if (random) {
-            g.centeredText(this.font, Component.literal("~"),
-                (x0 + stepW + valW + rx) / 2, y + CONTROL_H + 4, COLOR_DIM);
-            g.centeredText(this.font, Component.literal(s.intervalMaxSec() + " 秒"),
-                rx + stepW + valW / 2 + 1, y + CONTROL_H + 4, COLOR_TEXT);
-        } else {
-            g.centeredText(this.font, Component.literal("（固定）"),
-                rx + stepW + valW / 2, y + CONTROL_H + 4, COLOR_DIM);
-        }
-        // 冷却 + 预警的数值
-        g.centeredText(this.font, Component.literal(gv.damagePullSuppressSec() + " 秒"),
-            x0 + stepW + valW / 2 + 1, y + CONTROL_H * 5 + 4, COLOR_TEXT);
-        int wx = x0 + stepW * 2 + valW + 26;
-        g.text(this.font, "预警", wx + stepW + valW + 12, y + CONTROL_H * 5 + 2, COLOR_DIM);
-        g.centeredText(this.font, Component.literal(gv.warnSeconds() + " 秒"),
-            wx + stepW * 2 + valW + 22, y + CONTROL_H * 5 + 4, COLOR_TEXT);
+        // 数值由 EditBox 自己画，这里只画分隔符与单位
+        g.centeredText(this.font, Component.literal(random ? "~" : "·"),
+            intervalSepX + 4, y + CONTROL_H + 5, COLOR_DIM);
 
-        // 作用域徽章：右下角统一说明，避免每个控件旁边都堆一个框
-        scopeBadge(g, "周期 / 死亡路线 = 存档；顺序 / 冷却 / 预警 = 全局",
-            left + PAD, y + CONTROL_H * 6 - 4, LEFT_BOTTOM);
+        // 回填输入框（syncing 期间不触发 responder，避免自我循环）
+        syncBoxes(s, gv);
+
+        // 作用域说明：放在内容区下方，不与控件抢位置
+        scopeBadge(g, "周期与死亡路线 = 存档（只影响这个世界）；顺序 / 冷却 / 预警 = 全局",
+            x, y + CONTROL_H * 6 + 2, LEFT_BOTTOM);
     }
 
     private void drawAdvanced(GuiGraphicsExtractor g, int left, int pw, int top, int ph, int y) {
@@ -805,28 +957,30 @@ public final class PanelScreen extends Screen {
         MultibodyNetworking.GlobalView gv = s.global();
         int x = left + PAD;
         label(g, "残渣存在", x, y);
-        int lblW = 62;
-        int x0 = left + PAD + lblW;
-        int stepW = 16, valW = 42;
-        g.centeredText(this.font, Component.literal(
-                gv.essenceDespawnSec() == 0 ? "永不消失" : gv.essenceDespawnSec() + " 秒"),
-            x0 + stepW + valW / 2 + 1, y + 4, COLOR_TEXT);
+        syncBoxes(s, gv);
 
-        // 属性池 / 保底（只读，指向 config）
-        int infoY = y + CONTROL_H * 6 - 2;
+        // 属性池 / 保底：只读，放两行小字，宽度从面板反推并截断
+        int infoY = y + CONTROL_H * 6 + 6;
+        int avail = pw - PAD * 2;
         MultibodyNetworking.SessionConfig sc = s.sessionConfig();
         if (sc == null) {
-            g.text(this.font, "属性池：无会话（按 config 下次生效）", x, infoY, COLOR_DIM);
-            g.text(this.font, "保底：无会话", x, infoY + 11, COLOR_DIM);
+            g.text(this.font, trim("属性池：无会话（按 config 下次开启时生效）", avail), x, infoY, COLOR_DIM);
+            g.text(this.font, trim("保底：无会话时按 config 取值", avail), x, infoY + 11, COLOR_DIM);
         } else {
             String attrs = sc.splitAttrs().isEmpty() ? "无" : String.join(", ", sc.splitAttrs());
-            g.text(this.font, "属性池：" + trim(attrs, pw - PAD * 2 - 40), x, infoY, COLOR_DIM);
-            g.text(this.font, String.format("保底：血%.1f 速%.3f 块%.1f 实%.1f",
+            g.text(this.font, trim("属性池：" + attrs, avail), x, infoY, COLOR_DIM);
+            g.text(this.font, String.format("保底：血 %.1f · 速 %.3f · 块 %.1f · 实 %.1f",
                     sc.floorMaxHealth(), sc.floorSpeed(), sc.floorBlockReach(), sc.floorEntityReach()),
                 x, infoY + 11, COLOR_DIM);
         }
-        scopeBadge(g, "以上「属性池 / 保底」是会话值，改 config 只影响下次开启",
+        scopeBadge(g, "↑ 这两项是本次会话的取值；改 config 只影响下次开启",
             x, infoY + 24, LEFT_BOTTOM);
+        // 「重置」的前置条件直接写在按钮下面——放进确认屏里是无效提示
+        // （能点开确认屏就说明会话已经关了），用户 2026-11-01 指出。
+        boolean sessionActive = s.active();
+        if (sessionActive) {
+            scopeBadge(g, "需先关闭会话才能重置", x, resetHintY + 11, LEFT_BOTTOM);
+        }
     }
 
     private static final int LEFT_BOTTOM = 0;

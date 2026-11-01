@@ -28,7 +28,7 @@ public final class ConfirmResetScreen extends Screen {
     }
 
     private int[] geometry() {
-        int ph = PAD + 16 + 11 * 4 + 10 + BTN_H + PAD;
+        int ph = PAD + 16 + 11 * 3 + 10 + BTN_H + PAD;
         int pw = Math.min(PANEL_W, Math.max(220, this.width - 40));
         return new int[]{(this.width - pw) / 2, Math.max(8, (this.height - ph) / 2), pw, ph};
     }
@@ -86,8 +86,6 @@ public final class ConfirmResetScreen extends Screen {
         g.centeredText(this.font, Component.literal("并删除本玩家所有分身的残留存档。"), cx, y, COLOR_TEXT);
         y += 11;
         g.centeredText(this.font, Component.literal("物品与经验不受影响。"), cx, y, COLOR_DIM);
-        y += 11;
-        g.centeredText(this.font, Component.literal("⚠ 需要先关闭会话"), cx, y, COLOR_WARN);
 
         super.extractRenderState(g, mouseX, mouseY, partialTick);
     }

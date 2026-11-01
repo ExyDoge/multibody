@@ -760,7 +760,12 @@ public final class MultibodySession {
         if (total == 0 || !self.isAlive()) {
             return;
         }
-        if (dev.lx.multibody.MultibodyConfig.get().randomOrder()) {
+        // 🔴 轮转模式的起点必须**每次现算**，不能信 cursor：
+        //   随机模式会把 cursor 丢到任意值，之后切回轮转就从那个值继续 +1，
+        //   于是跳跃变成 1→4→2→3 这种乱序（用户实测）。
+        //   现算 = 找到「当前操控的那具身体」排在它自己 slot 顺序里的位置。
+        boolean randomOrder = dev.lx.multibody.MultibodyConfig.get().randomOrder();
+        if (randomOrder) {
             // 随机模式：均匀挑一具（待复活槽也算），排除自己刚换过的那具——再换一次等于空切
             List<Integer> candidates = new ArrayList<>(total);
             for (int i = 0; i < total; i++) {
@@ -780,12 +785,34 @@ public final class MultibodySession {
                 cursor = candidates.get(self.getRandom().nextInt(candidates.size()));
             }
         } else {
-            cursor = (cursor + 1) % total;
+            // 轮转：从「当前操控那具」在其 slot 顺序里的位置往后走一格
+            int idx = sequentialIndexOf(self);
+            cursor = idx < 0 ? 0 : (idx + 1) % total;
         }
-        if (cursor < fakes.size()) {
-            switchTo(fakes.get(cursor));
+        // ⚠ 派发必须用**同一个排序**：cursor 是「按身体编号升序的活槽列表」下标，
+        //   而 fakes / revivings 两个列表内部并不保证按编号排序。直接用 fakes.get(cursor)
+        //   会取到错的身体（换身之后尤其明显）。
+        int[] slotList = liveSlotsAscending().stream().mapToInt(Integer::intValue).toArray();
+        if (cursor < 0 || cursor >= slotList.length) {
+            cursor = 0;
+        }
+        int wantSlot = slotList[cursor];
+        FakePlayerManager.FakeEntry alive = null;
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            if (slotOf(e.player().getUUID()) == wantSlot) {
+                alive = e;
+                break;
+            }
+        }
+        if (alive != null) {
+            switchTo(alive);
         } else {
-            reviveAndPossess(revivings.get(cursor - fakes.size()));
+            for (RevivingBody rb : List.copyOf(revivings)) {
+                if (rb.slot() == wantSlot) {
+                    reviveAndPossess(rb);
+                    break;
+                }
+            }
         }
     }
 
@@ -840,7 +867,43 @@ public final class MultibodySession {
         transferAggro(self, fake);
         self.level().playSound(null, self.getX(), self.getY(), self.getZ(),
             SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 1.0f, 1.0f);
-        self.sendOverlayMessage(Component.literal("→ 已切到下一具分身"));
+        // 切换提示只在调试 HUD 打开时显示：平时每 N 秒弹一次 action bar 是噪音
+        // （用户 2026-11-01：「每调整一次左下角都会有提示，有点吵」）。
+        // 客户端是否开调试 HUD 由 MultibodyServerNet 缓存（客户端启动时上报一次）。
+        if (dev.lx.multibody.net.MultibodyServerNet.debugHudOn(self.getUUID())) {
+            self.sendOverlayMessage(Component.literal("→ 已切到 m" + slotOf(fake.getUUID())));
+        }
+    }
+
+    /**
+     * 当前操控的实体在「按身体编号排序的活槽列表」里的下标。
+     *
+     * <p>轮转模式的唯一起点。**每次现算**，不缓存——随机模式会把 cursor 改乱，
+     * 缓存的 cursor 一旦被随机模式污染，切回轮转就不再是顺序跳跃。
+     */
+    private int sequentialIndexOf(ServerPlayer body) {
+        int mine = slotOf(body.getUUID());
+        int idx = 0;
+        for (int s : liveSlotsAscending()) {
+            if (s == mine) {
+                return idx;
+            }
+            idx++;
+        }
+        return -1;
+    }
+
+    /** 全部活槽（含待复活）的身体编号，升序 */
+    private List<Integer> liveSlotsAscending() {
+        List<Integer> out = new ArrayList<>();
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            out.add(slotOf(e.player().getUUID()));
+        }
+        for (RevivingBody rb : revivings) {
+            out.add(rb.slot());
+        }
+        java.util.Collections.sort(out);
+        return out;
     }
 
     /** 交换两个实体"承载的身体编号"：换身后 self 拿分身那份、分身拿 self 那份 */

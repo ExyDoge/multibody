@@ -225,6 +225,8 @@ public final class MultibodyNetworking {
         public static final int ACTION_STEP_GLOBAL_INT = 8;
         /** 设一个**全局布尔键**：arg = 键 id，值取反 */
         public static final int ACTION_TOGGLE_GLOBAL_BOOL = 9;
+        /** 客户端上报本地状态（调试 HUD 开关）：arg = 1 开 / 0 关 */
+        public static final int ACTION_REPORT_CLIENT_STATE = 10;
 
         /** 可经 {@link #ACTION_STEP_GLOBAL_INT} 调整的整型键（id 与 {@link GlobalView} 字段一一对应） */
         public static final int GI_WARN_SECONDS = 0;
