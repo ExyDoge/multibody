@@ -214,7 +214,7 @@ public final class MultibodySession {
         ticksUntilSwitch--;
         int warnTicks = dev.lx.multibody.MultibodyConfig.get().warnSeconds() * 20;
         if (warnTicks > 0 && ticksUntilSwitch > 0 && ticksUntilSwitch <= warnTicks && ticksUntilSwitch % 20 == 0) {
-            self.sendOverlayMessage(Component.literal("↻ " + (ticksUntilSwitch / 20) + "s 后切换分身"));
+            notifyDebug("↻ " + (ticksUntilSwitch / 20) + "s 后切换分身");
         }
         if (ticksUntilSwitch <= 0) {
             switchToNext();
@@ -234,7 +234,7 @@ public final class MultibodySession {
             Multibody.LOGGER.warn("[multibody] sleep skip failed", t);
         }
         self.stopSleeping();
-        self.sendOverlayMessage(Component.literal("✦ 分身视作已睡——天亮了"));
+        notifyDebug("✦ 分身视作已睡——天亮了");
     }
 
     public void rearm() {
@@ -756,47 +756,42 @@ public final class MultibodySession {
     /** 立即切到下一具：活身体 → 灵魂互换；待复活槽 → 存档点复活并直接占据（轮到它） */
     /** 下一具活槽：默认顺序游标（fakes+待复活统一编号）；config random_order = 均匀随机挑一具 */
     public void switchToNext() {
-        int total = fakes.size() + revivings.size();
-        if (total == 0 || !self.isAlive()) {
+        // total = 活槽数（含 self 自己占的那格）+ 待复活槽。self 永远在，所以至少 1。
+        int total = liveSlotsAscending().size();
+        if (total <= 1 || !self.isAlive()) {
+            // 只剩自己一具：没有"下一具"可切。早点返回，别让下面的派发逻辑空转。
             return;
         }
         // 🔴 轮转模式的起点必须**每次现算**，不能信 cursor：
         //   随机模式会把 cursor 丢到任意值，之后切回轮转就从那个值继续 +1，
         //   于是跳跃变成 1→4→2→3 这种乱序（用户实测）。
         //   现算 = 找到「当前操控的那具身体」排在它自己 slot 顺序里的位置。
+        // ⚠ 下面所有的下标都是**在 slotList 里的位置**，不是槽位编号本身。
+        //   slotList 按身体编号升序，含 self 自己占的那格。
+        int[] slotList = liveSlotsAscending().stream().mapToInt(Integer::intValue).toArray();
+        int selfIdx = sequentialIndexOf(self);
         boolean randomOrder = dev.lx.multibody.MultibodyConfig.get().randomOrder();
         if (randomOrder) {
-            // 随机模式：均匀挑一具（待复活槽也算），排除自己刚换过的那具——再换一次等于空切
+            // 随机模式：从全部槽位里挑，排除当前操控的那格（再换一次等于空切）
             List<Integer> candidates = new ArrayList<>(total);
             for (int i = 0; i < total; i++) {
-                if (i != cursor) {
+                if (i != selfIdx) {
                     candidates.add(i);
                 }
             }
-            if (candidates.isEmpty()) {
-                // ⚠ 1.8.5 实测 D5 副作用：「/multibody switch 完全失效，退出重进也无效」。
-                //   只有一具活槽（total == 1）时，candidates 排除 cursor 后必然为空 → 原样 return
-                //   → 手动 switch 与**定时轮转**双双死锁，玩家永远困在当前身体里；
-                //   退出重进也没用，因为 cursor 本身被写进了 multibody-sessions.json。
-                //   与它互换本身就是有意义的动作（= 切回另一侧），所以退化为固定选 0，
-                //   而不是什么都不做。
-                cursor = 0;
-            } else {
-                cursor = candidates.get(self.getRandom().nextInt(candidates.size()));
-            }
+            cursor = candidates.isEmpty() ? 0 : candidates.get(self.getRandom().nextInt(candidates.size()));
         } else {
-            // 轮转：从「当前操控那具」在其 slot 顺序里的位置往后走一格
-            int idx = sequentialIndexOf(self);
-            cursor = idx < 0 ? 0 : (idx + 1) % total;
+            // 轮转：从当前操控那格往回走一格
+            cursor = selfIdx < 0 ? 0 : (selfIdx + 1) % total;
         }
-        // ⚠ 派发必须用**同一个排序**：cursor 是「按身体编号升序的活槽列表」下标，
-        //   而 fakes / revivings 两个列表内部并不保证按编号排序。直接用 fakes.get(cursor)
-        //   会取到错的身体（换身之后尤其明显）。
-        int[] slotList = liveSlotsAscending().stream().mapToInt(Integer::intValue).toArray();
         if (cursor < 0 || cursor >= slotList.length) {
             cursor = 0;
         }
         int wantSlot = slotList[cursor];
+        // 算出来的是「自己当前承载的那格」= 空切，直接不动（随机模式已排除，轮转在只剩一格时也可能撞上）
+        if (wantSlot == slotOf(self.getUUID())) {
+            return;
+        }
         FakePlayerManager.FakeEntry alive = null;
         for (FakePlayerManager.FakeEntry e : fakes) {
             if (slotOf(e.player().getUUID()) == wantSlot) {
@@ -826,7 +821,7 @@ public final class MultibodySession {
         fakes.add(entry);
         self.level().playSound(null, self.getX(), self.getY(), self.getZ(),
             SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 1.0f, 1.0f);
-        self.sendOverlayMessage(Component.literal("✦ 分身已在存档点复活"));
+        notifyDebug("✦ 分身已在存档点复活");
     }
 
     private RevivingBody snapshot(FakePlayerManager.FakeEntry e) {
@@ -871,7 +866,7 @@ public final class MultibodySession {
         // （用户 2026-11-01：「每调整一次左下角都会有提示，有点吵」）。
         // 客户端是否开调试 HUD 由 MultibodyServerNet 缓存（客户端启动时上报一次）。
         if (dev.lx.multibody.net.MultibodyServerNet.debugHudOn(self.getUUID())) {
-            self.sendOverlayMessage(Component.literal("→ 已切到 m" + slotOf(fake.getUUID())));
+            notifyDebug("→ 已切到 m" + slotOf(fake.getUUID()));
         }
     }
 
@@ -893,9 +888,19 @@ public final class MultibodySession {
         return -1;
     }
 
-    /** 全部活槽（含待复活）的身体编号，升序 */
+    /**
+     * 全部活槽（**含 self** + 待复活）的身体编号，升序。
+     *
+     * <p>🔴 1.0.0-dev.61 实测 bug：这里原先只遍历 {@code fakes}，**漏了 self**。
+     * 换身后 self 承载的编号（比如 1）根本不在列表里 → {@link #sequentialIndexOf} 返回 -1
+     * → cursor 归 0 → 又切回第一个。表现为「轮转时"你"只在 1、2 两个位置来回跳」。
+     *
+     * <p>判准：**凡「枚举所有槽位」的方法，都要问一句「当前操控的那具在里面吗」**——
+     * 它由 self 承载，不在 fakes 里。
+     */
     private List<Integer> liveSlotsAscending() {
         List<Integer> out = new ArrayList<>();
+        out.add(slotOf(self.getUUID()));
         for (FakePlayerManager.FakeEntry e : fakes) {
             out.add(slotOf(e.player().getUUID()));
         }
@@ -904,6 +909,23 @@ public final class MultibodySession {
         }
         java.util.Collections.sort(out);
         return out;
+    }
+
+    /**
+     * 动作类 action-bar 提示的**唯一出口**。
+     *
+     * <p>用户 2026-11-01：「改切换周期的间隔、死亡路线、受伤救场仍然会显示，
+     * 让这些提示在调试 HUD 打开的时候再出现比较好，不然常规情况下日志里也会有很多噪声」。
+     *
+     * <p>所以：**平时一条都不弹**，只有调试模式才输出。调试模式 = 客户端 config 里的
+     * debug_hud 开关，由客户端 JOIN / 切换时上报，服务端缓存（见 MultibodyServerNet）。
+     *
+     * <p>「到点切换前 N 秒」的提示也走这里——它同样只在排查时序问题时才有用。
+     */
+    private void notifyDebug(String text) {
+        if (dev.lx.multibody.net.MultibodyServerNet.debugHudOn(self.getUUID())) {
+            self.sendOverlayMessage(Component.literal(text));
+        }
     }
 
     /** 交换两个实体"承载的身体编号"：换身后 self 拿分身那份、分身拿 self 那份 */
@@ -1198,9 +1220,9 @@ public final class MultibodySession {
             // 复活路线：那具被换下来的身体还在轮转里（它就是「主视角那具身体」）
             clampFood(target.player());
             MultibodyCapacity.enforce(target.player());
-            self.sendOverlayMessage(Component.literal("→ 身体已死，换到下一具（原身体留在你的重生点）"));
+            notifyDebug("→ 身体已死，换到下一具（原身体留在你的重生点）");
         } else {
-            self.sendOverlayMessage(Component.literal("→ 身体已死，换到下一具（阵亡路线：原身体消散）"));
+            notifyDebug("→ 身体已死，换到下一具（阵亡路线：原身体消散）");
         }
         rearm();
     }

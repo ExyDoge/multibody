@@ -43,6 +43,8 @@ public final class PanelScreen extends Screen {
     private static final int LAYOUT = LABEL_W;
     private static final int BTN_H = 20;
     private static final int STEP_H = 18;
+    /** 页签高度：原版 tab sprite 的 nine_slice 设计高度就是 24，给低了文字会被上边框压住 */
+    private static final int TAB_H = 22;
     /** 段按钮（固定/随机/轮转…）宽度：2 字 + 边距，从 font 反推太窄，固定一个够用的值 */
     private static final int SEG_W = 52;
     /** ± 小按钮宽度 */
@@ -184,7 +186,7 @@ public final class PanelScreen extends Screen {
             // 高级页：残渣 1 行 + 布尔 2 行 + 调试 1 行 + 重置 1 行 + 说明 3 行
             default -> CONTROL_H * 5 + 46;
         };
-        int ph = PAD + 14 + 16 + 8 + contentH + 8 + BTN_H + 8 + PAD;
+        int ph = PAD + 14 + TAB_H + 8 + contentH + 8 + BTN_H + 8 + PAD;
         int pw = Math.min(PANEL_W, Math.max(240, this.width - 30));
         int left = (this.width - pw) / 2;
         int top = Math.max(6, (this.height - ph) / 2);
@@ -219,7 +221,9 @@ public final class PanelScreen extends Screen {
         String[] names = {"状态", "玩法", "高级"};
         for (int i = 0; i < 3; i++) {
             final int idx = i;
-            TabButton tb = new TabButton(0, 0, 100, STEP_H, Component.literal(names[i]),
+            // ⚠ 页签高度必须给足：原版 tab sprite 的 nine_slice 设计高度是 24px，
+            //   上次用 STEP_H(18) 时上边框压到文字（用户反馈"标题字有点小问题"）。
+            TabButton tb = new TabButton(0, 0, 100, TAB_H, Component.literal(names[i]),
                 b -> switchTab(idx));
             tb.setTooltip(i == 2 ? tip("改完基本不动的开关、以及需要知道但很少改的信息。")
                 : tip(i == 1 ? "常改的旋钮：周期、顺序、死亡路线、救场。"
@@ -388,7 +392,7 @@ public final class PanelScreen extends Screen {
                 .build());
             tabAdvWidgets.add(advancedBools[i]);
         }
-        debugButton = addRenderableWidget(Button.builder(Component.literal("调试 HUD"),
+        debugButton = addRenderableWidget(Button.builder(Component.literal("调试模式"),
                 b -> { MultibodyClient.toggleDebugHud(); onState(); })
             .tooltip(tip("左上角显示精确数据：每具身体的属性基值、饥饿上限、背包格数、\n"
                 + "启用前的原始值（均分的分母）、会话游标与倒计时。\n"
@@ -517,13 +521,14 @@ public final class PanelScreen extends Screen {
      * 这是"UI ↔ 数据双向绑定"的经典坑。
      */
     private void syncBoxes(MultibodyNetworking.StatePayload s, MultibodyNetworking.GlobalView g) {
-        if (s == null || g == null) {
+        if (g == null) {
             return;
         }
         syncing = true;
         try {
-            setBox(intervalMinBox, s.intervalMinSec());
-            setBox(intervalMaxBox, s.intervalMaxSec() > s.intervalMinSec() ? s.intervalMaxSec() : -1);
+            setBox(intervalMinBox, s == null ? -1 : s.intervalMinSec());
+            setBox(intervalMaxBox, s == null || s.intervalMaxSec() <= s.intervalMinSec()
+                ? -1 : s.intervalMaxSec());
             setBox(suppressBox, g.damagePullSuppressSec());
             setBox(warnBox, g.warnSeconds());
             setBox(essenceBox, g.essenceDespawnSec());
@@ -584,10 +589,10 @@ public final class PanelScreen extends Screen {
         int tabW = (inner - gap * 2) / 3;
         int tabY = top + PAD;
         for (int i = 0; i < 3; i++) {
-            place(tabButtons[i], left + PAD + (tabW + gap) * i, tabY, tabW, STEP_H);
+            place(tabButtons[i], left + PAD + (tabW + gap) * i, tabY, tabW, TAB_H);
         }
 
-        int contentTop = tabY + STEP_H + 10;
+        int contentTop = tabY + TAB_H + 10;
         int bottomY = top + ph - PAD - BTN_H;
         place(closeButton, left + PAD + (inner - 84) / 2, bottomY, 84, BTN_H);
 
@@ -751,11 +756,16 @@ public final class PanelScreen extends Screen {
             advancedBools[3].setMessage(Component.literal("跳夜晚 " + onOff(g.sleepSkipNight())));
         }
         if (debugButton != null) {
-            debugButton.setMessage(Component.literal("调试 HUD " + onOff(MultibodyClient.debugHudOn())));
+            debugButton.setMessage(Component.literal("调试模式 " + onOff(MultibodyClient.debugHudOn())));
         }
         setEnabled(debugButton, onAdv, true);
         // 重置要求无会话（有会话时摊分语义会打架，与 /multibody reset 的限制一致）
         setEnabled(resetButton, onAdv, !active);
+
+        // ⚠ 输入框的值必须在这里回填，不能放绘制方法里：
+        //   绘制每帧都跑、且 setValue 会触发 responder → 发命令 → 服务端推新快照 → 再绘制，
+        //   既浪费带宽又可能自激。这里在状态到货 / 切页签 / 排版变化时各回填一次就够。
+        syncBoxes(s, g);
 
         if (this.minecraft != null) {
             layoutWidgets();
@@ -835,7 +845,7 @@ public final class PanelScreen extends Screen {
         // 选中态由 TabButton 的 tab_selected sprite 表达，这里不再额外画下划线
         int tabY = top + PAD;
 
-        int contentTop = tabY + STEP_H + 10;
+        int contentTop = tabY + TAB_H + 10;
         switch (tab) {
             case TAB_STATUS -> drawStatus(g, left, pw, contentTop, cx);
             case TAB_PLAY -> drawPlay(g, left, pw, contentTop);
@@ -941,8 +951,7 @@ public final class PanelScreen extends Screen {
         g.centeredText(this.font, Component.literal(random ? "~" : "·"),
             intervalSepX + 4, y + CONTROL_H + 5, COLOR_DIM);
 
-        // 回填输入框（syncing 期间不触发 responder，避免自我循环）
-        syncBoxes(s, gv);
+        // 输入框的值由 onState() 统一回填（不放这里：绘制每帧都跑，且 setValue 会触发 responder）
 
         // 作用域说明：放在内容区下方，不与控件抢位置
         scopeBadge(g, "周期与死亡路线 = 存档（只影响这个世界）；顺序 / 冷却 / 预警 = 全局",
@@ -957,7 +966,6 @@ public final class PanelScreen extends Screen {
         MultibodyNetworking.GlobalView gv = s.global();
         int x = left + PAD;
         label(g, "残渣存在", x, y);
-        syncBoxes(s, gv);
 
         // 属性池 / 保底：只读，放两行小字，宽度从面板反推并截断
         int infoY = y + CONTROL_H * 6 + 6;

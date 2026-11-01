@@ -24,13 +24,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * 客户端 companion（M4）：**控制面板** + **调试 HUD**。
+ * 客户端 companion（M4）：**控制面板** + **调试模式**。
  *
  * <p>触发方式两条，等价：快捷键（默认 M，可在按键设置里改）与客户端命令 {@code /multibodypanel}。
  * 面板只做「看 + 点」：显示各身体的血/饥饿/属性/份数/倒计时，按钮发动作回服务端。
  * 服务端每 tick 构造快照、内容变化才发，所以面板与 HUD 都跟手。
  *
- * <p>调试 HUD（1.8.0）默认**关**：它给的是精确量（属性基值、饥饿上限、容量、游标、
+ * <p>调试模式（1.8.0）默认**关**：它给的是精确量（属性基值、饥饿上限、容量、游标、
  * 启用前基值），属于排查工具，不是玩法 HUD。开关在面板里，或 {@code /multibodydebug}。
  *
  * <p>⚠ 本类只能由 client entrypoint 加载（fabric.mod.json 的 {@code client} 项）。
@@ -45,7 +45,7 @@ public final class MultibodyClient implements ClientModInitializer {
 
     private static KeyMapping openPanelKey;
 
-    /** 调试 HUD 开关（客户端本地，存 config/multibody-client.json，重启保持） */
+    /** 调试模式 开关（客户端本地，存 config/multibody-client.json，重启保持） */
     private static boolean debugHud = false;
     private static final Gson GSON = new Gson();
 
@@ -67,7 +67,7 @@ public final class MultibodyClient implements ClientModInitializer {
         // 断线清空快照：否则退回主菜单后 HUD 还挂着上一局的数字
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> state = null);
 
-        // 进世界后把本地状态同步给服务端一次（否则服务端不知道调试 HUD 开没开）
+        // 进世界后把本地状态同步给服务端一次（否则服务端不知道调试模式 开没开）
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             // 稍等一下再报：JOIN 时 payload 通道可能还没完全就绪
             client.execute(() -> reportClientState());
@@ -108,10 +108,10 @@ public final class MultibodyClient implements ClientModInitializer {
         // （同步值 = 绝对量/cap×20），份数一多看着掉得飞快、也读不出自己这一份还剩多少。
         // 这里按**绝对饥饿**画图标（cap 小的时候一眼看出份小），cap≥20 时转发给原版元素。
         HudElementRegistry.replaceElement(VanillaHudElements.FOOD_BAR, HungerBarElement::new);
-        // 精确读数（"饥饿 3/2" 那种文字）只在调试 HUD 打开时才画——它是排查数据，不是玩法信息
+        // 精确读数（"饥饿 3/2" 那种文字）只在调试模式 打开时才画——它是排查数据，不是玩法信息
         HudElementRegistry.attachElementAfter(VanillaHudElements.FOOD_BAR, id("hunger_readout"),
             new HungerReadoutElement());
-        // 调试 HUD：左上角一块精确数据，默认关
+        // 调试模式：左上角一块精确数据，默认关
         HudElementRegistry.attachElementAfter(VanillaHudElements.MISC_OVERLAYS, id("debug_hud"),
             new DebugHudElement());
 
@@ -218,7 +218,7 @@ public final class MultibodyClient implements ClientModInitializer {
         return Identifier.fromNamespaceAndPath("multibody", path);
     }
 
-    // —— 调试 HUD 开关 ——
+    // —— 调试模式 开关 ——
 
     static boolean debugHudOn() {
         return debugHud;
@@ -231,7 +231,7 @@ public final class MultibodyClient implements ClientModInitializer {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null) {
             mc.player.sendOverlayMessage(net.minecraft.network.chat.Component.literal(
-                "multibody 调试 HUD：" + (debugHud ? "开" : "关")));
+                "multibody 调试模式：" + (debugHud ? "开" : "关")));
         }
     }
 
@@ -248,7 +248,7 @@ public final class MultibodyClient implements ClientModInitializer {
     }
 
     /**
-     * 把纯客户端的状态上报给服务端（目前只有调试 HUD 开关）。
+     * 把纯客户端的状态上报给服务端（目前只有调试模式 开关）。
      *
      * <p>用途：动作提示（"→ 已切到 m2"）平时是噪音，只在排查时有用。
      * 开关存在客户端 config 里，服务端拿不到，所以主动上报一次让它缓存。
