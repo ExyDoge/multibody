@@ -117,12 +117,20 @@ public final class MultibodyClient implements ClientModInitializer {
         }
     }
 
-    /** 面板上的「改份数」：在当前份数与 1..8 之间循环，点一次发一次（简单但够用） */
+    /**
+     * 面板上的「开启多身 / 改份数」：开一个**份数选择屏**，一次看清全部选项再选。
+     *
+     * <p>1.8.0 是"点一下 +1"循环——从 2 改到 8 要点 6 次，而每点一次都是一整套
+     * 回收→合并→重新摊分（搬背包、重算属性、拆建假人），既慢又容易误操作。
+     * 现在一次点击 = 一次摊分，且每行都写明"选这个会变成多少血/饥饿/格"。
+     */
     static void openEnablePicker() {
-        MultibodyNetworking.StatePayload s = state;
-        int current = s != null && s.active() ? s.bodies().size() : 1;
-        int next = current >= 8 ? 1 : current + 1;
-        sendAction(MultibodyNetworking.ActionPayload.ACTION_ENABLE, next);
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return;
+        }
+        mc.gui.setScreen(new CountScreen());
+        request(); // 拿一份最新快照，好按当前启用前基值算预览
     }
 
     static void sendAction(int action, int arg) {

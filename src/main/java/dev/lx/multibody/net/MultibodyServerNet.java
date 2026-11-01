@@ -71,6 +71,9 @@ public final class MultibodyServerNet {
         } catch (Throwable t) {
             Multibody.LOGGER.error("[multibody] panel action {} failed", payload.action(), t);
         }
+        // 开关类动作**强制发一次**：它们改的是"下次 enable 才生效"的存档值，
+        // 快照里除了这两个布尔没别的变化，内容去重会把整包吞掉（1.8.0 实测：按钮文字不动）。
+        LAST.remove(player.getUUID());
         push(player);
     }
 
@@ -124,7 +127,18 @@ public final class MultibodyServerNet {
         var cfg = dev.lx.multibody.MultibodyConfig.get();
         MultibodySession session = MultibodySessions.get(player.getUUID());
         if (session == null) {
-            return new MultibodyNetworking.StatePayload(false, cfg.reviveDefault(), cfg.damagePull(),
+            // ⚠ 没有会话时**不能**报 config 默认值：面板上的「死亡路线 / 救场」开关在无会话时
+            // 改的是**存档里的 per-player 选择**（下次 enable 才生效）。若这里报 cfg 默认值，
+            // 开关点完内容不变 → 内容去重认为"没变化"直接不发 → 按钮文字永远不动
+            // （1.8.0 实测：两个开关点了没反应，只有纯客户端的调试 HUD 会变）。
+            MinecraftServer srv = player.level().getServer();
+            boolean revive = srv == null ? cfg.reviveDefault()
+                : dev.lx.multibody.session.MultibodySettings.loadReviveOrDefault(
+                    srv, player.getUUID(), cfg.reviveDefault());
+            boolean pull = srv == null ? cfg.damagePull()
+                : dev.lx.multibody.session.MultibodySettings.loadDamagePullOrDefault(
+                    srv, player.getUUID(), cfg.damagePull());
+            return new MultibodyNetworking.StatePayload(false, revive, pull,
                 cfg.randomOrder(), "-", 0, null, List.of());
         }
         List<MultibodyNetworking.BodyView> views = new ArrayList<>();
@@ -152,10 +166,13 @@ public final class MultibodyServerNet {
                 (float) rb.speed(), (float) rb.blockReach(), (float) rb.entityReach(),
                 (float) rb.capacity(), true));
         }
+        MinecraftServer srv2 = player.level().getServer();
         MultibodyNetworking.SessionDebug debug = new MultibodyNetworking.SessionDebug(
             session.cursor(), session.ticksUntilSwitch(),
             (float) session.preMaxHealth(), (float) session.preSpeed(),
-            (float) session.preBlockReach(), (float) session.preEntityReach());
+            (float) session.preBlockReach(), (float) session.preEntityReach(),
+            srv2 == null ? 20 : dev.lx.multibody.session.MultibodySettings.loadHungerCap(srv2, player.getUUID()),
+            srv2 == null ? 36f : (float) dev.lx.multibody.session.MultibodySettings.loadCapacity(srv2, player.getUUID()));
         return new MultibodyNetworking.StatePayload(true, session.revive(), session.damagePull(),
             cfg.randomOrder(), session.mode().describe(), session.secondsUntilSwitch(), debug, views);
     }

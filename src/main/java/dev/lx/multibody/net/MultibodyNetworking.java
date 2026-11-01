@@ -62,7 +62,8 @@ public final class MultibodyNetworking {
      */
     public record SessionDebug(int cursor, int ticksUntilSwitch,
                                float preMaxHealth, float preSpeed,
-                               float preBlockReach, float preEntityReach) {
+                               float preBlockReach, float preEntityReach,
+                               int baseHunger, float baseCapacity) {
         static void write(FriendlyByteBuf buf, SessionDebug d) {
             buf.writeVarInt(d.cursor);
             buf.writeVarInt(d.ticksUntilSwitch);
@@ -70,11 +71,14 @@ public final class MultibodyNetworking {
             buf.writeFloat(d.preSpeed);
             buf.writeFloat(d.preBlockReach);
             buf.writeFloat(d.preEntityReach);
+            buf.writeVarInt(d.baseHunger);
+            buf.writeFloat(d.baseCapacity);
         }
 
         static SessionDebug read(FriendlyByteBuf buf) {
             return new SessionDebug(buf.readVarInt(), buf.readVarInt(), buf.readFloat(),
-                buf.readFloat(), buf.readFloat(), buf.readFloat());
+                buf.readFloat(), buf.readFloat(), buf.readFloat(),
+                buf.readVarInt(), buf.readFloat());
         }
     }
 

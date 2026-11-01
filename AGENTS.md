@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.8.0+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.8.1+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,20 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.8.1，面板开关不更新 + 份数选择屏 + 悬停说明）**：
+  ①🔴 **内容去重 + 读错状态源 = 按钮永远不动**：无会话分支报的是 config 默认值，而开关写的是
+  **存档里的 per-player 选择**——两者相等时快照零变化，去重把整包吞掉（用户实测"死亡/救场文字不变"）。
+  修 = 读对源（`MultibodySettings`）+ 开关类动作 `LAST.remove(uuid)` 强制发一次。
+  **判准：快照每个字段必须来自「它被写入的那个源」；写入源 ≠ 读取源，去重就会判成没变化。**
+  ②**「点一下 +1」是伪优化**：每点一次都是一整套 回收→合并→重新摊分。改成 `client/CountScreen`——
+  一屏列出 1–8 具，每行写明「生命 x · 饥饿 y · 背包 z 格」，一次点击 = 一次摊分。
+  预览公式与 `splitWith` 一致（`max(保底, 原值/n)` / `max(1, 饥饿/n)` / `floor(格/n)`），
+  基数取 `SessionDebug` 的启用前值。
+  ③**易用性 = 减少「必须查文档」的地方**：按钮文字必须短（原版只裁不换行），解释放 `Tooltip`；
+  文案说「会发生什么」而不是机制名。
+  ④`SessionDebug` 增 `baseHunger` / `baseCapacity`——饥饿上限与格数不在属性系统里，
+  它们的"启用前值"只能从 `MultibodySettings` 取，否则选择屏的预览是错的。
 
 - **2026-11-01（1.8.0，调试 HUD + 面板开关按钮）**：
   ①**调试 HUD**（`client/DebugHudElement`）：左上角精确数据——逐身属性基值/饥饿上限/容量、

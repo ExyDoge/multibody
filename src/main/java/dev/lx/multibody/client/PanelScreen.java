@@ -65,23 +65,48 @@ public final class PanelScreen extends Screen {
         return new int[]{left, top, pw, ph};
     }
 
+    /** 悬停提示：按钮文字必须短，解释放这儿——新手不会去翻文档 */
+    private static net.minecraft.client.gui.components.Tooltip tip(String text) {
+        return net.minecraft.client.gui.components.Tooltip.create(Component.literal(text));
+    }
+
     @Override
     protected void init() {
         enableButton = addRenderableWidget(Button.builder(Component.literal("开启…"),
-            b -> MultibodyClient.openEnablePicker()).build());
+                b -> MultibodyClient.openEnablePicker())
+            .tooltip(tip("把属性、饥饿、背包格数平均分给多具身体。\n分得越多每具越弱，但能同时出现在多个地方。"))
+            .build());
         switchButton = addRenderableWidget(Button.builder(Component.literal("下一具"),
-            b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_SWITCH, 0)).build());
+                b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_SWITCH, 0))
+            .tooltip(tip("立刻把控制权换到下一具身体。\n平时不用点——到时间会自动换，被打时也会自动换（救场开）。"))
+            .build());
         disableButton = addRenderableWidget(Button.builder(Component.literal("关闭会话"),
-            b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_DISABLE, 0)).build());
+                b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_DISABLE, 0))
+            .tooltip(tip("把分身收回来，属性合并回你自己。\n物品、经验不会丢，背包格数会恢复。"))
+            .build());
         // 第二排：三个开关。开关本身不需要会话（无会话时改的是"下次 enable 的默认值"），
         // 所以永远可点——只有调试 HUD 是纯客户端本地状态。
         reviveButton = addRenderableWidget(Button.builder(Component.literal("死亡路线"),
-            b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_TOGGLE_REVIVE, 0)).build());
+                b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_TOGGLE_REVIVE, 0))
+            .tooltip(tip("复活：阵亡的分身在轮转到它时，在自己的床/重生点满状态回归。\n"
+                + "阵亡：那一份永久消失，原地留下属性残渣（拾取可继承一半）。\n"
+                + "只影响之后的死亡；没有会话时改的是「下次开启」的默认值。"))
+            .build());
         pullButton = addRenderableWidget(Button.builder(Component.literal("受伤救场"),
-            b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_TOGGLE_DAMAGE_PULL, 0)).build());
+                b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_TOGGLE_DAMAGE_PULL, 0))
+            .tooltip(tip("开：闲置分身挨打时，控制权立刻拽过去（等于帮你躲一下）。\n"
+                + "关：挨打不换视角，只在计时器到点时轮转。\n"
+                + "每具身体有 4 秒抑制窗口，防止被连续攻击时来回闪。"))
+            .build());
         debugButton = addRenderableWidget(Button.builder(Component.literal("调试 HUD"),
-            b -> { MultibodyClient.toggleDebugHud(); onState(); }).build());
-        closeButton = addRenderableWidget(Button.builder(Component.literal("关闭面板"), b -> onClose()).build());
+                b -> { MultibodyClient.toggleDebugHud(); onState(); })
+            .tooltip(tip("左上角显示精确数据：每具身体的属性基值、饥饿上限、背包格数、\n"
+                + "启用前的原始值（均分的分母）、会话游标与倒计时。\n"
+                + "排查用，平时关着；也影响饥饿条旁那行精确读数。"))
+            .build());
+        closeButton = addRenderableWidget(Button.builder(Component.literal("关闭面板"), b -> onClose())
+            .tooltip(tip("只是关掉这个界面，不影响多身会话。"))
+            .build());
         layoutWidgets();
         onState();
     }
@@ -135,14 +160,15 @@ public final class PanelScreen extends Screen {
         if (enableButton != null) {
             enableButton.setMessage(Component.literal(active ? "改份数…" : "开启多身…"));
         }
-        // 开关按钮的文案就是当前值——面板上不用再找状态行
-        boolean revive = s == null || s.revive();
-        boolean pull = s == null || s.damagePull();
+        // 开关按钮的文案就是当前值——面板上不用再找状态行。
+        // 无会话时服务端报的是**存档里的 per-player 选择**（下次 enable 生效），所以照样能显示。
         if (reviveButton != null) {
-            reviveButton.setMessage(Component.literal("死亡：" + (revive ? "复活" : "阵亡")));
+            reviveButton.setMessage(Component.literal(s == null ? "死亡：…"
+                : "死亡：" + (s.revive() ? "复活" : "阵亡")));
         }
         if (pullButton != null) {
-            pullButton.setMessage(Component.literal("救场：" + (pull ? "开" : "关")));
+            pullButton.setMessage(Component.literal(s == null ? "救场：…"
+                : "救场：" + (s.damagePull() ? "开" : "关")));
         }
         if (debugButton != null) {
             debugButton.setMessage(Component.literal("调试HUD：" + (MultibodyClient.debugHudOn() ? "开" : "关")));
