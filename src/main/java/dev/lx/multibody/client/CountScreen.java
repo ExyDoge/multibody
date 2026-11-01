@@ -2,43 +2,57 @@ package dev.lx.multibody.client;
 
 import dev.lx.multibody.net.MultibodyNetworking;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 /**
- * 份数选择界面（1.8.1）：把「改份数」从"点一下 +1"变成**一次看清全部选项再选**。
+ * 份数选择界面（1.8.1 列表版 → 1.8.2 滑块版）。
  *
- * <p><b>为什么要独立一屏</b>：1.8.0 的 {@code openEnablePicker} 是"当前份数 +1 循环"——
- * 从 2 具改到 8 具要点 6 次，而**每点一次都是一次完整的 回收→合并→重新摊分**（搬背包、
- * 重算属性、拆建假人）。既慢又容易让人误操作。这里改成：一次点击 = 一次摊分。
+ * <p><b>为什么改滑块</b>：用户「改成滑块控制更直观一点？然后在下面放动态更新的数据」。
+ * 列表要竖排 8 行才能看全，滑块把"选几份"变成一个连续的量，下面的数据行随拖动实时重算，
+ * 一眼就能看出「8 份会变成什么」。列表版的问题不是不准确，是**要读 8 行才能比较**。
  *
- * <p><b>为什么每行都写结果</b>：分身的代价（生命/饥饿/背包格）是**除出来**的，不写出来
- * 新手根本不知道选 8 会发生什么。数字直接按当前启用前的值算，与真正摊分用的是同一套公式
- * （{@code max(保底, 原值/n)}、{@code floor(总格/n)}、{@code max(1, 饥饿上限/n)}）。
+ * <p><b>拖动不摊分</b>：{@link #applyValue()} 只更新本地预览，**真正摊分只在点「确定」时发生**。
+ * 摊分是一整套 回收→合并→重分（搬背包、重算属性、拆建假人），绝不能跟着滑块每帧跑。
+ *
+ * <p><b>预览公式与 `MultibodySession.splitWith` 一致</b>：{@code max(保底, 原值/n)} /
+ * {@code max(1, 饥饿/n)} / {@code floor(格/n)}，基数取 {@link MultibodyNetworking.SessionDebug}
+ * 里的**启用前**值——那是均分的分母，不是当前分份后的值。
  */
 public final class CountScreen extends Screen {
-    private static final int PANEL_W = 360;
-    private static final int PAD = 10;
-    private static final int BTN_H = 18;
-    private static final int GAP = 4;
+    private static final int PANEL_W = 340;
+    private static final int PAD = 12;
+    private static final int BTN_H = 20;
+    private static final int SLIDER_H = 20;
+    private static final int LINE_H = 12;
     private static final int COLOR_BG = 0xC8101014;
     private static final int COLOR_BORDER = 0xFF5A5A66;
     private static final int COLOR_TITLE = 0xFFFFFFFF;
+    private static final int COLOR_TEXT = 0xFFE0E0E0;
     private static final int COLOR_DIM = 0xFF8A8A94;
+    private static final int COLOR_GOOD = 0xFF7FD07F;
     private static final int COLOR_WARN = 0xFFFFAA55;
 
+    private static final int MIN = 1;
     private static final int MAX = 8;
-    private final Button[] buttons = new Button[MAX];
+
+    /** 默认保底（与 MultibodyConfig 的内置默认一致）——预览用，真正的保底在服务端 */
+    private static final double FLOOR_HEALTH = 1.0;
+    private static final double FLOOR_SPEED = 0.03;
+
+    private int selected = 1;
+    private CountSlider slider;
 
     CountScreen() {
         super(Component.literal("选择份数"));
     }
 
-    /** {left, top, width, height}：标题 + 提示两行 + 8 个按钮 + 取消 */
     private int[] geometry() {
-        int ph = PAD + 16 + 22 + MAX * (BTN_H + GAP) + BTN_H + GAP + PAD;
-        int pw = Math.min(PANEL_W, Math.max(220, this.width - 40));
+        // 标题 16 + 副标题 24 + 滑块 20 + 间距 8 + 数据 6 行 + 间距 8 + 按钮 20
+        int ph = PAD + 16 + 24 + SLIDER_H + 10 + LINE_H * 6 + 10 + BTN_H + PAD;
+        int pw = Math.min(PANEL_W, Math.max(240, this.width - 40));
         int left = (this.width - pw) / 2;
         int top = Math.max(8, (this.height - ph) / 2);
         return new int[]{left, top, pw, ph};
@@ -46,51 +60,33 @@ public final class CountScreen extends Screen {
 
     @Override
     protected void init() {
+        selected = currentCount();
         int[] geo = geometry();
-        int left = geo[0], top = geo[1], pw = geo[2];
+        int left = geo[0], top = geo[1], pw = geo[2], ph = geo[3];
         int inner = pw - PAD * 2;
-        int y = top + PAD + 16 + 22;
-        int current = currentCount();
-        for (int i = 0; i < MAX; i++) {
-            final int n = i + 1;
-            buttons[i] = addRenderableWidget(Button.builder(
-                Component.literal(label(n, n == current)), b -> apply(n)).build());
-            place(buttons[i], left + PAD, y, inner);
-            y += BTN_H + GAP;
-        }
-        Button cancel = addRenderableWidget(Button.builder(Component.literal("取消"),
-            b -> back()).build());
-        place(cancel, left + PAD + (inner - 100) / 2, y, 100);
-    }
+        int sliderY = top + PAD + 16 + 24;
 
-    private static void place(net.minecraft.client.gui.components.AbstractWidget w, int x, int y, int width) {
-        w.setX(x);
-        w.setY(y);
-        w.setWidth(width);
-        w.setHeight(BTN_H);
+        slider = addRenderableWidget(new CountSlider(left + PAD, sliderY, inner, SLIDER_H, selected));
+        slider.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(
+            "左右拖动选择要分成几具身体。\n数字越大，每具越弱，但能同时出现在越多地方。")));
+
+        int by = top + ph - PAD - BTN_H;
+        int bw = (inner - 8) / 2;
+        Button ok = addRenderableWidget(Button.builder(Component.literal("确定"),
+                b -> apply(selected))
+            .tooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(
+                "按当前份数立刻重新摊分。\n物品、经验不会丢；属性、饥饿、背包格会重新平均分。")))
+            .build());
+        ok.setRectangle(left + PAD, by, bw, BTN_H);
+
+        Button cancel = addRenderableWidget(Button.builder(Component.literal("取消"), b -> back())
+            .build());
+        cancel.setRectangle(left + PAD + bw + 8, by, bw, BTN_H);
     }
 
     private static int currentCount() {
         MultibodyNetworking.StatePayload s = MultibodyClient.state();
         return s != null && s.active() ? s.bodies().size() : 1;
-    }
-
-    /** 摊分后的结果预览——与 MultibodySession.splitWith 用的是同一套公式 */
-    private String label(int n, boolean current) {
-        String head = (current ? "▶ " : "   ") + n + " 具";
-        if (n == 1) {
-            return head + " ｜ 不分身（关闭多身会话，回到原版数值）";
-        }
-        MultibodyNetworking.StatePayload s = MultibodyClient.state();
-        MultibodyNetworking.SessionDebug d = s == null ? null : s.debug();
-        // 无会话时用原版默认值当基数（20 血 / 20 饥饿 / 36 格）
-        double preHealth = d == null ? 20.0 : d.preMaxHealth();
-        int preHunger = d == null ? 20 : d.baseHunger();
-        double preCap = d == null ? 36.0 : d.baseCapacity();
-        double health = Math.max(1.0, preHealth / n);
-        int hunger = Math.max(1, preHunger / n);
-        int slots = (int) Math.floor(preCap / n);
-        return String.format("%s ｜ 生命 %.1f · 饥饿 %d · 背包 %d 格", head, health, hunger, slots);
     }
 
     private void apply(int n) {
@@ -112,24 +108,93 @@ public final class CountScreen extends Screen {
         int[] geo = geometry();
         int left = geo[0], top = geo[1], pw = geo[2], ph = geo[3];
         int cx = left + pw / 2;
+        int inner = pw - PAD * 2;
 
         g.fill(left, top, left + pw, top + ph, COLOR_BG);
         g.outline(left, top, pw, ph, COLOR_BORDER);
 
         int y = top + PAD + 2;
-        g.centeredText(this.font, Component.literal("要分成几具身体？"), cx, y, COLOR_TITLE);
+        g.centeredText(this.font, Component.literal("分成几具身体？"), cx, y, COLOR_TITLE);
         y += 16;
-        g.text(this.font, "属性、饥饿、背包格数都会平均分给每一具——分得越多，每具越弱。",
-            left + PAD, y, COLOR_DIM);
-        y += 12;
-        g.text(this.font, "生命/饥饿/格数是按当前启用前的值算的，选完立刻生效。",
-            left + PAD, y, COLOR_WARN);
+        g.centeredText(this.font, Component.literal("属性、饥饿、背包格会平均分给每一具"),
+            cx, y, COLOR_DIM);
+        y += 24;
+
+        // 滑块由 super.extractRenderState 画，这里只画它下面的数据
+        y += SLIDER_H + 10;
+
+        MultibodyNetworking.StatePayload s = MultibodyClient.state();
+        MultibodyNetworking.SessionDebug d = s == null ? null : s.debug();
+        // 无会话 / 旧快照：用原版默认值当基数
+        double preHealth = d == null ? 20.0 : d.preMaxHealth();
+        double preSpeed = d == null ? 0.10 : d.preSpeed();
+        int preHunger = d == null ? 20 : d.baseHunger();
+        double preCap = d == null ? 36.0 : d.baseCapacity();
+
+        int n = Math.max(MIN, Math.min(MAX, selected));
+        if (n == 1) {
+            g.text(this.font, "不分身 —— 关闭多身会话，所有数值回到原版", left + PAD, y, COLOR_WARN);
+            y += LINE_H * 2;
+        } else {
+            double health = Math.max(FLOOR_HEALTH, preHealth / n);
+            double speed = Math.max(FLOOR_SPEED, preSpeed / n);
+            int hunger = Math.max(1, preHunger / n);
+            int slots = (int) Math.floor(preCap / n);
+
+            y = row(g, left + PAD, y, inner, "每具生命上限", String.format("%.1f", health),
+                health >= 10 ? COLOR_GOOD : (health >= 5 ? COLOR_TEXT : COLOR_WARN));
+            y = row(g, left + PAD, y, inner, "每具饥饿上限", hunger + " 点",
+                hunger >= 8 ? COLOR_GOOD : (hunger >= 4 ? COLOR_TEXT : COLOR_WARN));
+            y = row(g, left + PAD, y, inner, "每具背包格数", slots + " 格",
+                slots >= 18 ? COLOR_GOOD : (slots >= 9 ? COLOR_TEXT : COLOR_WARN));
+            y = row(g, left + PAD, y, inner, "每具移速", String.format("%.3f", speed), COLOR_TEXT);
+            y += 2;
+            g.text(this.font, String.format("合计：生命 %.0f · 饥饿 %d · 背包 %d 格（与原版相同，不会少）",
+                    preHealth, preHunger, (int) Math.floor(preCap)),
+                left + PAD, y, COLOR_DIM);
+        }
 
         super.extractRenderState(g, mouseX, mouseY, partialTick);
+    }
+
+    /** 一行「标签 …… 值」，值右对齐 */
+    private int row(GuiGraphicsExtractor g, int x, int y, int inner, String label, String value, int valueColor) {
+        g.text(this.font, label, x, y, COLOR_DIM);
+        int vw = this.font.width(value);
+        g.text(this.font, value, x + inner - vw, y, valueColor);
+        return y + LINE_H;
     }
 
     @Override
     public boolean isPauseScreen() {
         return false;
+    }
+
+    /** 1..8 的整数滑块。拖动只改预览，不触发摊分。 */
+    private final class CountSlider extends AbstractSliderButton {
+        CountSlider(int x, int y, int width, int height, int initial) {
+            super(x, y, width, height, Component.empty(), toFraction(initial));
+            updateMessage();
+        }
+
+        private static double toFraction(int n) {
+            return (double) (Math.max(MIN, Math.min(MAX, n)) - MIN) / (MAX - MIN);
+        }
+
+        private int count() {
+            return (int) Math.round(MIN + this.value * (MAX - MIN));
+        }
+
+        @Override
+        protected void updateMessage() {
+            int n = count();
+            setMessage(Component.literal(n == 1 ? "1 具（不分身）" : n + " 具身体"));
+        }
+
+        @Override
+        protected void applyValue() {
+            // 只更新预览——真正摊分在「确定」按钮里。绝不能跟着拖动跑。
+            selected = count();
+        }
     }
 }
