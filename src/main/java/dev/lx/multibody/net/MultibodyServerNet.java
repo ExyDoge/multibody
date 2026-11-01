@@ -79,11 +79,27 @@ public final class MultibodyServerNet {
                     server.getCommands().performPrefixedCommand(player.createCommandSourceStack(),
                         "multibody damagepull " + (next ? "on" : "off"));
                 }
-                // 「玩法」页的周期：直接走命令，保证与 /multibody interval 完全同一语义
-                // （有会话 = 立即生效并落盘；无会话 = 只落盘）
-                case MultibodyNetworking.ActionPayload.ACTION_SET_INTERVAL -> server.getCommands()
-                    .performPrefixedCommand(player.createCommandSourceStack(),
-                        "multibody interval fixed " + payload.arg());
+                // 「玩法」页的周期：**不走命令**，直接调同一套会话/存档接口。
+                // 为什么改：面板用 sendCommand 发命令走的是网络路径，服务端那份 ThreadLocal
+                // 标记（FeedbackGate）框不到它 —— 回执照样刷屏（用户第二轮实测）。
+                // 直接调 API 就从根上没有"回执"这件事。
+                case MultibodyNetworking.ActionPayload.ACTION_SET_INTERVAL -> applyInterval(player, payload.arg());
+                case MultibodyNetworking.ActionPayload.ACTION_SET_REVIVE -> {
+                    boolean on = payload.arg() == 1;
+                    MultibodySession session = MultibodySessions.get(player.getUUID());
+                    if (session != null) {
+                        session.setRevive(on);
+                    }
+                    dev.lx.multibody.session.MultibodySettings.putRevive(server, player.getUUID(), on);
+                }
+                case MultibodyNetworking.ActionPayload.ACTION_SET_DAMAGE_PULL -> {
+                    boolean on = payload.arg() == 1;
+                    MultibodySession session = MultibodySessions.get(player.getUUID());
+                    if (session != null) {
+                        session.setDamagePull(on);
+                    }
+                    dev.lx.multibody.session.MultibodySettings.putDamagePull(server, player.getUUID(), on);
+                }
                 // 切换顺序是**全局**键（config），不是会话级——它决定"下次换身挑哪一具"的算法
                 case MultibodyNetworking.ActionPayload.ACTION_SET_ORDER -> {
                     var cfg = dev.lx.multibody.MultibodyConfig.get();
@@ -118,6 +134,35 @@ public final class MultibodyServerNet {
                 }
             default -> { /* REFRESH 与未知动作：只回推状态 */ }
         }
+    }
+
+    /**
+     * 设定切换周期。
+     *
+     * <p>⚠ {@code payload.arg()} 用的是**编码过的**宽区间：低 16 位 = 最小值秒，高 16 位 = 最大值秒
+     * （最大值 0 表示"固定"，即 min==max）。int 装两个 0..600 的值绰绰有余。
+     */
+    private static void applyInterval(ServerPlayer player, int arg) {
+        int min = arg & 0xFFFF;
+        int max = (arg >>> 16) & 0xFFFF;
+        if (min < 1) {
+            min = 1;
+        }
+        if (max < min) {
+            max = min;
+        }
+        var mode = (min == max)
+            ? dev.lx.multibody.session.SwitchMode.fixed(min)
+            : dev.lx.multibody.session.SwitchMode.random(min, max);
+        MinecraftServer server = player.level().getServer();
+        if (server == null) {
+            return;
+        }
+        MultibodySession session = MultibodySessions.get(player.getUUID());
+        if (session != null) {
+            session.setMode(mode);
+        }
+        dev.lx.multibody.session.MultibodySettings.putInterval(server, player.getUUID(), mode);
     }
 
     private static int currentGlobalInt(dev.lx.multibody.MultibodyConfig cfg, int keyId) {

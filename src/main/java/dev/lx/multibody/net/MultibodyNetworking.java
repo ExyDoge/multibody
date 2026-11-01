@@ -227,6 +227,10 @@ public final class MultibodyNetworking {
         public static final int ACTION_TOGGLE_GLOBAL_BOOL = 9;
         /** 客户端上报本地状态（调试 HUD 开关）：arg = 1 开 / 0 关 */
         public static final int ACTION_REPORT_CLIENT_STATE = 10;
+        /** 设定死亡路线：arg = 1 复活 / 0 阵亡（面板用；与 TOGGLE 区分，避免"面板发命令"这条路径） */
+        public static final int ACTION_SET_REVIVE = 11;
+        /** 设定受伤救场：arg = 1 开 / 0 关 */
+        public static final int ACTION_SET_DAMAGE_PULL = 12;
 
         /** 可经 {@link #ACTION_STEP_GLOBAL_INT} 调整的整型键（id 与 {@link GlobalView} 字段一一对应） */
         public static final int GI_WARN_SECONDS = 0;

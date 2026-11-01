@@ -183,12 +183,10 @@ public final class MultibodyClient implements ClientModInitializer {
      * 这样「固定/随机」不需要一个额外布尔，避免它和「切换顺序」那个同名概念搞混（1.9.0 踩过）。
      */
     static void sendInterval(int minSec, int maxSec) {
-        int lo = Math.max(1, minSec);
-        int hi = Math.max(lo, maxSec);
-        sendCommand(lo == hi
-            ? "multibody interval fixed " + lo
-            : "multibody interval random " + lo + " " + hi);
-        request();
+        int lo = Math.clamp(minSec, 1, 600);
+        int hi = Math.clamp(Math.max(lo, maxSec), lo, 600);
+        // 编码：低 16 位 = min，高 16 位 = max。不走命令——命令会往聊天栏回执，面板连点几下就刷屏。
+        sendAction(MultibodyNetworking.ActionPayload.ACTION_SET_INTERVAL, lo | (hi << 16));
     }
 
     /**

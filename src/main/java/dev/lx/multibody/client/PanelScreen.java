@@ -36,17 +36,18 @@ import java.util.List;
 public final class PanelScreen extends Screen {
     /** 面板宽：从「最长一行内容能放下」反推，不靠猜——见 {@link #LAYOUT} */
     private static final int PANEL_W = 420;
-    private static final int PAD = 12;
+    private static final int PAD = 14;
     /** 左侧标签列宽（"切换周期" 4 字 + 余量） */
     private static final int LABEL_W = 72;
     /** 数值控件区起始 x 相对 left+PAD 的偏移 = LABEL_W */
     private static final int LAYOUT = LABEL_W;
     private static final int BTN_H = 20;
-    private static final int STEP_H = 18;
+    private static final int STEP_H = 20;
     /** 页签高度：原版 tab sprite 的 nine_slice 设计高度就是 24，给低了文字会被上边框压住 */
     private static final int TAB_H = 22;
     /** 段按钮（固定/随机/轮转…）宽度：2 字 + 边距，从 font 反推太窄，固定一个够用的值 */
-    private static final int SEG_W = 52;
+    /** 段按钮宽度：只要放得下 2 个汉字 + 左右内边距 */
+    private static final int SEG_W = 46;
     /** ± 小按钮宽度 */
     private static final int PM_W = 20;
     /** 数值显示区宽度（"600 秒" / "（固定）"） */
@@ -56,7 +57,8 @@ public final class PanelScreen extends Screen {
     /** 控件之间的固定间距 */
     private static final int GAP = 4;
     private static final int ROW_H = 13;
-    private static final int CONTROL_H = 18;
+    /** 行高：比控件高 6px，让"间距"的观感出来（用户反馈"间距调高一点"） */
+    private static final int CONTROL_H = 26;
 
     private static final int COLOR_BG = 0xC8101014;
     private static final int COLOR_BORDER = 0xFF5A5A66;
@@ -69,6 +71,8 @@ public final class PanelScreen extends Screen {
     private static final int COLOR_BAR_BG = 0xFF303036;
     /** 页签选中下划线 / 强调元素（与血条红色、成功绿区分开） */
     private static final int COLOR_ACCENT = 0xFF6AA8E0;
+    /** 页签下方分隔线：取原版 tab sprite 边框的浅灰，才与按钮同色系 */
+    private static final int COLOR_TAB_LINE = 0xFF8B8B8B;
 
     private static final int TAB_STATUS = 0;
     private static final int TAB_PLAY = 1;
@@ -174,20 +178,26 @@ public final class PanelScreen extends Screen {
     // ==================================================================
 
     /** 卡片几何：{left, top, width, height}。按钮与卡片共用，改布局只改这一处。 */
+    /**
+     * 卡片几何：{left, top, width, height}。按钮与卡片共用，改布局只改这一处。
+     *
+     * <p>🔴 **三页用同一个高度**（取各页需要量的最大值）：
+     * 用户反馈「可以统一一下三个页面的大小，元素居中，这样页面关系更连续」。
+     * 每页各算各的高度会让切页签时整块卡片跳一下，很散。
+     */
     private int[] geometry() {
         MultibodyNetworking.StatePayload s = MultibodyClient.state();
         boolean active = s != null && s.active();
         int bodyRows = active ? s.bodies().size() : 1;
 
-        int contentH = switch (tab) {
-            case TAB_STATUS -> 30 + bodyRows * ROW_H + 8;
-            // 玩法页：6 行控件 + 一行作用域说明
-            case TAB_PLAY -> 6 * CONTROL_H + 16;
-            // 高级页：残渣 1 行 + 布尔 2 行 + 调试 1 行 + 重置 1 行 + 说明 3 行
-            default -> CONTROL_H * 5 + 46;
-        };
-        int ph = PAD + 14 + TAB_H + 8 + contentH + 8 + BTN_H + 8 + PAD;
-        int pw = Math.min(PANEL_W, Math.max(240, this.width - 30));
+        // 三页各自需要的内容高度，取最大值 → 切页签时卡片不跳
+        int statusH = 34 + bodyRows * ROW_H + 10;
+        int playH = 6 * CONTROL_H + 20;
+        int advH = CONTROL_H * 4 + 96;
+        int contentH = Math.max(Math.max(statusH, playH), advH);
+
+        int ph = PAD + 14 + TAB_H + 10 + contentH + 10 + BTN_H + 10 + PAD;
+        int pw = Math.min(PANEL_W, Math.max(260, this.width - 30));
         int left = (this.width - pw) / 2;
         int top = Math.max(6, (this.height - ph) / 2);
         return new int[]{left, top, pw, ph};
@@ -371,7 +381,7 @@ public final class PanelScreen extends Screen {
                 b -> stepGlobalInt(MultibodyNetworking.ActionPayload.GI_ESSENCE_DESPAWN, 30))
             .tooltip(tip("延长属性残渣在地上的存在时间。"))
             .build());
-        String[] boolNames = {"闲置也掉饥饿", "分身进 tab", "分身招幻翼", "睡觉跳过夜晚"};
+        String[] boolNames = {"闲置掉饥饿", "进 tab", "招幻翼", "跳夜晚"};
         String[] boolTips = {
             "开：闲置分身照常消耗饥饿（会在世界里饿着）。\n关：它们始终保持满饥饿，不会饿死。",
             "开：分身出现在玩家列表（正版皮肤需要它）。\n关：从列表摘除——代价是只剩默认皮肤。",
@@ -469,13 +479,12 @@ public final class PanelScreen extends Screen {
     }
 
     private static void setRevive(boolean on) {
-        MultibodyClient.sendCommand("multibody revive " + (on ? "on" : "off"));
-        MultibodyClient.request();
+        // 走 action 而不是命令：命令会往聊天栏回执，面板连点几下就刷屏（用户两轮实测）。
+        MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_SET_REVIVE, on ? 1 : 0);
     }
 
     private static void setDamagePull(boolean on) {
-        MultibodyClient.sendCommand("multibody damagepull " + (on ? "on" : "off"));
-        MultibodyClient.request();
+        MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_SET_DAMAGE_PULL, on ? 1 : 0);
     }
 
     private static void stepGlobalInt(int keyId, int delta) {
@@ -752,14 +761,15 @@ public final class PanelScreen extends Screen {
         for (Button b : advancedBools) {
             setEnabled(b, onAdv, true);
         }
+        // 开关按钮：左侧固定名称 + 右侧彩色「开/关」，颜色直接表达状态，不用读整句话
         if (g != null && advancedBools[0] != null) {
-            advancedBools[0].setMessage(Component.literal("闲置掉饥饿 " + onOff(g.idleHunger())));
-            advancedBools[1].setMessage(Component.literal("进 tab " + onOff(g.showInTab())));
-            advancedBools[2].setMessage(Component.literal("招幻翼 " + onOff(g.warnPhantom())));
-            advancedBools[3].setMessage(Component.literal("跳夜晚 " + onOff(g.sleepSkipNight())));
+            advancedBools[0].setMessage(toggleLabel("闲置掉饥饿", g.idleHunger()));
+            advancedBools[1].setMessage(toggleLabel("进 tab", g.showInTab()));
+            advancedBools[2].setMessage(toggleLabel("招幻翼", g.warnPhantom()));
+            advancedBools[3].setMessage(toggleLabel("跳夜晚", g.sleepSkipNight()));
         }
         if (debugButton != null) {
-            debugButton.setMessage(Component.literal("调试模式 " + onOff(MultibodyClient.debugHudOn())));
+            debugButton.setMessage(toggleLabel("调试模式", MultibodyClient.debugHudOn()));
         }
         setEnabled(debugButton, onAdv, true);
         // 重置要求无会话（有会话时摊分语义会打架，与 /multibody reset 的限制一致）
@@ -831,6 +841,24 @@ public final class PanelScreen extends Screen {
         return v ? "开" : "关";
     }
 
+    /**
+     * 画一个「开 / 关」状态文字（用户建议：像数据包 dialog 那样用颜色区分，不要一律按钮）。
+     *
+     * <p>为什么不用按钮：布尔开关只有两个状态，做成按钮要占一整块、还得再看文字判断当前值。
+     * **彩色文字 + 点击区域**信息密度更高，一屏能扫完。原版没有可点的纯文字组件，
+     * 所以用 {@code Button.flat} 的样式（无背景）+ 彩色 label 实现。
+     */
+    /** 「名称  彩色开/关」——名称用默认色，状态用颜色，扫一眼就知道 */
+    private static Component toggleLabel(String name, boolean v) {
+        return Component.literal(name + "  ").append(coloredOnOff(v));
+    }
+
+    private static Component coloredOnOff(boolean v) {
+        // 开 = 绿；关 = 灰（不是红色——"关"往往是有意选择，不是错误状态）
+        String color = v ? "\u00a7a" : "\u00a77";
+        return Component.literal(color + (v ? "开" : "关"));
+    }
+
     // ==================================================================
     // 绘制
     // ==================================================================
@@ -849,9 +877,10 @@ public final class PanelScreen extends Screen {
         // 它把「页签栏」和「内容区」在视觉上切开，不然两者贴在一起显得糊。
         int tabY = top + PAD;
         int innerW = pw - PAD * 2;
-        int sepY = tabY + TAB_H + 4;
-        // 只画在未被选中页签覆盖的范围里（选中页签自己会盖住线，形成"标签连着内容"的观感）
-        g.fill(left + PAD, sepY, left + pw - PAD, sepY + 1, COLOR_BORDER);
+        // 分隔线：紧贴页签底边（原版就是这么贴的），颜色取页签边框同色，
+        // 不能用 COLOR_BORDER（那是卡片外框的深灰，与按钮的浅灰有明显色差）。
+        int sepY = tabY + TAB_H - 1;
+        g.fill(left + PAD, sepY, left + pw - PAD, sepY + 1, COLOR_TAB_LINE);
 
         int contentTop = tabY + TAB_H + 10;
         switch (tab) {
@@ -917,7 +946,10 @@ public final class PanelScreen extends Screen {
             }
             // 标签 = **这具身体的编号**（不是行的位置）。换身后 slot 0 那行可能装着 m1，
             // 用行位置当标签会显示成 "m0"（用户实测）。
-            String name = isSelf ? "你" : (v.slot() == 0 ? "你" : "m" + v.slot());
+            // ⚠ 标签完全由服务端给的 name 决定（真身=你 / 假人=m{原始槽位}），
+            //   客户端**不许**再按 slot 二次推断 —— 上次就是这里残留了 slot==0 就写「你」，
+            //   导致换身后第 0 行那个假人也叫「你」，屏幕上出现两个「你」。
+            String name = v.name();
             g.text(this.font, name, left + PAD + markerW, rowY,
                 v.reviving() ? COLOR_DIM : (isSelf ? COLOR_GOOD : COLOR_TEXT));
             if (v.reviving()) {
