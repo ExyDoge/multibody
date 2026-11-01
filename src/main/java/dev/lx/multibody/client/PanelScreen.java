@@ -59,6 +59,13 @@ public final class PanelScreen extends Screen {
     private static final int ROW_H = 13;
     /** 行高：比控件高 6px，让"间距"的观感出来（用户反馈"间距调高一点"） */
     private static final int CONTROL_H = 26;
+    /**
+     * 切换周期的上界（秒）。
+     *
+     * <p>🔴 原来是 600，导致「固定 600s → 想切随机」永远失败：随机要求 max &gt; min，
+     * 而 600 已是上界撑不开区间（用户实测「601 超出整数上界」）。
+     */
+    private static final int MAX_INTERVAL = 3600;
 
     private static final int COLOR_BG = 0xC8101014;
     private static final int COLOR_BORDER = 0xFF5A5A66;
@@ -113,6 +120,8 @@ public final class PanelScreen extends Screen {
     private final Button[] advancedBools = new Button[4];
     private Button debugButton;
     private Button resetButton;
+    /** 高级页 → 属性池 / 保底子页（内容较多，不塞进主面板） */
+    private Button attrsPageButton;
 
     // —— 底部（每页都有）——
     private Button closeButton;
@@ -121,11 +130,11 @@ public final class PanelScreen extends Screen {
     // 数值输入框（EditBox）：**直接键入**，不用一下一下点 ±。
     // 用户 2026-11-01：「最好给每一个能调数值的东西留一个手动键入数值的方法，
     // 现在这个数值控制有点反人类，太累了」。± 保留做微调。
-    private EditBox intervalMinBox;
-    private EditBox intervalMaxBox;
-    private EditBox suppressBox;
-    private EditBox warnBox;
-    private EditBox essenceBox;
+    private NumBox intervalMinBox;
+    private NumBox intervalMaxBox;
+    private NumBox suppressBox;
+    private NumBox warnBox;
+    private NumBox essenceBox;
     private int intervalSepX;
     private int resetHintY;
     /** 正在向输入框回填服务端值时置位，避免 responder 又发一轮命令（自我循环） */
@@ -345,14 +354,14 @@ public final class PanelScreen extends Screen {
         tabPlayWidgets.add(warnPlus);
 
         // ——— 数值输入框（玩法页）———
-        intervalMinBox = numberBox(1, 600, v -> {
+        intervalMinBox = numberBox(1, MAX_INTERVAL, v -> {
             MultibodyNetworking.StatePayload s = MultibodyClient.state();
             if (s != null) {
                 MultibodyClient.sendInterval(v, s.intervalMaxSec() > s.intervalMinSec()
                     ? Math.max(v, s.intervalMaxSec()) : v);
             }
         });
-        intervalMaxBox = numberBox(1, 600, v -> {
+        intervalMaxBox = numberBox(1, MAX_INTERVAL, v -> {
             MultibodyNetworking.StatePayload s = MultibodyClient.state();
             if (s != null && s.intervalMinSec() > 0) {
                 MultibodyClient.sendInterval(Math.min(v, s.intervalMinSec() == v ? v - 1 : s.intervalMinSec()),
@@ -417,9 +426,14 @@ public final class PanelScreen extends Screen {
             .tooltip(tip("把四项属性拨回原版默认，并清除分身残留数据。\n"
                 + "⚠ 需要先关闭会话；会弹二次确认。"))
             .build());
+        attrsPageButton = addRenderableWidget(Button.builder(
+                Component.literal("属性池与保底…"), b -> MultibodyClient.openAttrsPage())
+            .tooltip(tip("选择哪些属性参与均分、每份的保底值。\n改动只影响下次开启会话。"))
+            .build());
         tabAdvWidgets.add(essenceMinus);
         tabAdvWidgets.add(essencePlus);
         tabAdvWidgets.add(debugButton);
+        tabAdvWidgets.add(attrsPageButton);
         tabAdvWidgets.add(resetButton);
 
         // ——— 底部 ———
@@ -444,9 +458,16 @@ public final class PanelScreen extends Screen {
     private void setIntervalMode(boolean random) {
         MultibodyNetworking.StatePayload s = MultibodyClient.state();
         int min = s == null ? 15 : Math.max(1, s.intervalMinSec());
-        int max = s == null ? 30 : Math.max(min + 1, s.intervalMaxSec());
-        // 切到随机时若上下限相等，自动撑开一个区间，否则「随机」和「固定」没区别
-        MultibodyClient.sendInterval(min, random ? Math.max(min + 1, max) : min);
+        int max = s == null ? 30 : Math.max(min, s.intervalMaxSec());
+        if (!random) {
+            MultibodyClient.sendInterval(min, min);
+            return;
+        }
+        // 切随机：区间必须真的撑得开。min 已在上界时回退一格，保证 min < max <= MAX_INTERVAL。
+        if (min >= MAX_INTERVAL) {
+            min = MAX_INTERVAL - 1;
+        }
+        MultibodyClient.sendInterval(min, Math.max(min + 1, max));
     }
 
     private void stepInterval(int dir) {
@@ -459,7 +480,7 @@ public final class PanelScreen extends Screen {
         //   1.9.0 首测踩过：拿 randomOrder 当判据 → 顺序设成随机后，调间隔会把周期也顶成随机。
         boolean randomMode = s.intervalMaxSec() > s.intervalMinSec();
         int step = hasShiftDown() ? 5 : 1;
-        int v = Math.clamp(s.intervalMinSec() + dir * step, 1, 600);
+        int v = Math.clamp(s.intervalMinSec() + dir * step, 1, MAX_INTERVAL);
         if (randomMode) {
             int max = Math.max(v, s.intervalMaxSec());
             MultibodyClient.sendInterval(v, max);
@@ -474,7 +495,7 @@ public final class PanelScreen extends Screen {
             return;
         }
         int step = hasShiftDown() ? 5 : 1;
-        int max = Math.clamp(s.intervalMaxSec() + dir * step, s.intervalMinSec() + 1, 600);
+        int max = Math.clamp(s.intervalMaxSec() + dir * step, s.intervalMinSec() + 1, MAX_INTERVAL);
         MultibodyClient.sendInterval(s.intervalMinSec(), max);
     }
 
@@ -505,28 +526,75 @@ public final class PanelScreen extends Screen {
      * <p>为什么用 {@code EditBox} 而不是滑块：周期范围 1–600 秒，滑块拖不到精确值，
      * 而且纵向空间更贵。± 按钮保留做微调，输入框负责"一下跳到某个值"。
      */
-    private EditBox numberBox(int min, int max, java.util.function.IntConsumer onCommit) {
-        // 🔴 必须走 addRenderableWidget：new 出来的 EditBox 不会自己进渲染/事件链，
-        //   不注册的话它既不画也不接收点击（用户实测「数字直接不显示了」）。
-        EditBox box = addRenderableWidget(
-            new EditBox(this.font, 0, 0, BOX_W, STEP_H, Component.literal("")));
+    private NumBox numberBox(int min, int max, java.util.function.IntConsumer onCommit) {
+        NumBox box = addRenderableWidget(new NumBox(this.font, min, max, onCommit));
         box.setMaxLength(4);
-        // ⚠ 26.3 的 EditBox **没有 setFilter**（只有 addFormatter，那是改"怎么显示"不是"能不能输入"）。
-        //   非数字校验只能放在 responder 里：解析失败的半成品直接不提交。
-        box.setResponder(text -> {
-            if (syncing || text.isEmpty()) {
+        return box;
+    }
+
+    /**
+     * 数字输入框：**失焦 / 回车才提交**，输入过程中不生效。
+     *
+     * <p>🔴 为什么不能边打字边提交（用户实测）：把随机区间改成 90–100 时先键入 "1" ——
+     * 此刻 1 &lt; 90，被立刻钳成 1 并下发，服务端快照又把它覆盖回输入框，后面的 "00" 打不进去。
+     * **凡是「输入过程中间值非法」的字段，都不能热生效。**
+     *
+     * <p>⚠ 回车判定用 {@code InputWithModifiers.isConfirmation()}：
+     * {@code org.lwjgl} 不在编译类路径上，不能比 GLFW 键码。
+     */
+    final class NumBox extends EditBox {
+        private final int min;
+        private final int max;
+        private final java.util.function.IntConsumer onCommit;
+
+        NumBox(net.minecraft.client.gui.Font font, int min, int max,
+               java.util.function.IntConsumer onCommit) {
+            super(font, 0, 0, BOX_W, STEP_H, Component.literal(""));
+            this.min = min;
+            this.max = max;
+            this.onCommit = onCommit;
+        }
+
+        @Override
+        public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
+            boolean handled = super.keyPressed(event);
+            if (event.isConfirmation()) {
+                commit();
+            }
+            return handled;
+        }
+
+        @Override
+        public void setFocused(boolean focused) {
+            boolean was = isFocused();
+            super.setFocused(focused);
+            if (was && !focused) {
+                commit();
+            }
+        }
+
+        private void commit() {
+            int v;
+            try {
+                v = Integer.parseInt(getValue().trim());
+            } catch (NumberFormatException e) {
+                rollback();
                 return;
             }
+            v = Math.clamp(v, min, max);
+            onCommit.accept(v);
+            syncing = true;
             try {
-                int v = Integer.parseInt(text);
-                if (v >= min && v <= max) {
-                    onCommit.accept(v);
-                }
-            } catch (NumberFormatException ignored) {
-                // 输入过程中的半成品（比如刚删掉一位）不提交
+                setValue(Integer.toString(v));
+            } finally {
+                syncing = false;
             }
-        });
-        return box;
+        }
+
+        private void rollback() {
+            MultibodyNetworking.StatePayload st = MultibodyClient.state();
+            syncBoxes(st, st == null ? null : st.global());
+        }
     }
 
     /**
@@ -671,23 +739,28 @@ public final class PanelScreen extends Screen {
         place(warnPlus, b + PM_W + 2 + BOX_W + 2, y, PM_W, STEP_H);
 
         // ——— 高级页 ———
+        // 按「功能块」分三段，段间留 4~8px：
+        //   ① 残渣存在  ② 四个行为开关（2×2）  ③ 调试 + 属性池并排，最后一行是重置（危险操作隔开）
         y = contentTop;
+        int halfW = (rightEdge - x0 - 8) / 2;
         place(essenceMinus, x0, y, PM_W, STEP_H);
         place(essenceBox, x0 + PM_W + 2, y, BOX_W, STEP_H);
         place(essencePlus, x0 + PM_W + 2 + BOX_W + 2, y, PM_W, STEP_H);
-        y += CONTROL_H;
+        y += CONTROL_H + 4;
 
-        // 四个布尔开关：两列排（比竖排 5 行更省纵向空间，也不会像单列那样显得空）
-        int boolW = (rightEdge - x0 - 8) / 2;
         for (int i = 0; i < 4; i++) {
-            int bx = x0 + (i % 2) * (boolW + 8);
-            int by = y + (i / 2) * CONTROL_H;
-            place(advancedBools[i], bx, by, boolW, STEP_H);
+            int bx = x0 + (i % 2) * (halfW + 8);
+            int by = y + (i / 2) * (STEP_H + 6);
+            place(advancedBools[i], bx, by, halfW, STEP_H);
         }
-        y += CONTROL_H * 2;
-        place(debugButton, x0, y, boolW, STEP_H);
-        y += CONTROL_H;
-        place(resetButton, x0, y, boolW * 2 + 8, STEP_H);
+        y += (STEP_H + 6) * 2 + 4;
+
+        place(debugButton, x0, y, halfW, STEP_H);
+        place(attrsPageButton, x0 + halfW + 8, y, halfW, STEP_H);
+        y += CONTROL_H + 4;
+
+        // 重置是危险操作：独占一行、宽度撑满
+        place(resetButton, x0, y, rightEdge - x0, STEP_H);
         resetHintY = y + STEP_H + 4;
     }
 
@@ -736,9 +809,14 @@ public final class PanelScreen extends Screen {
         setEnabled(intervalRandomButton, onPlay, true);
         setEnabled(intervalMinus, onPlay, true);
         setEnabled(intervalPlus, onPlay, true);
-        // 随机上限只在随机模式有意义
-        setEnabled(intervalMaxMinus, onPlay, randomMode);
-        setEnabled(intervalMaxPlus, onPlay, randomMode);
+        // 随机上限那一整块：固定模式下**连 visible 一起关**（用户要求「点选固定的时候隐藏后面的调整块」）。
+        // ⚠ visible 必须和 active 一起改：AbstractWidget.mouseClicked 只看 active、不看 visible。
+        for (AbstractWidget w : new AbstractWidget[]{intervalMaxMinus, intervalMaxPlus, intervalMaxBox}) {
+            if (w != null) {
+                w.visible = onPlay && randomMode;
+                w.active = onPlay && randomMode;
+            }
+        }
 
         if (g != null) {
             markSelected(orderTurnButton, !g.randomOrder());
@@ -776,6 +854,7 @@ public final class PanelScreen extends Screen {
             debugButton.setMessage(toggleLabel("调试模式", MultibodyClient.debugHudOn()));
         }
         setEnabled(debugButton, onAdv, true);
+        setEnabled(attrsPageButton, onAdv, true);
         // 重置要求无会话（有会话时摊分语义会打架，与 /multibody reset 的限制一致）
         setEnabled(resetButton, onAdv, !active);
 

@@ -3,6 +3,21 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
+## 2026-11-01 · 1.0.0-dev.66 补记：`git checkout` 吃掉了整轮改动
+
+- **为什么**：dev.65 装好后用户反馈「似乎没有改动生效」。查日志确认 jar 与加载版本都对、无异常，
+  于是逐项核对源码——**十项改动里有八项不存在**。
+- **根因**：上一轮 `write` 全量覆盖把 PanelScreen 截断了，我用 `git checkout --` 恢复文件，
+  但那会把**工作区退回最后一次 commit 的内容**；而那次 commit 已经包含（写坏的）截断版。
+  结果：不仅恢复了截断，还**连带丢掉了该 commit 之后的所有未提交改动**。
+  其余三个文件（MultibodyConfig / MultibodyClient / AttrsScreen）不在 checkout 范围内，所以幸存。
+- **上下文影响**：
+  ①🔴 **`git checkout -- <file>` 是「丢弃工作区改动」，不是「撤销我刚才那一次写坏」**。
+  用它恢复前必须先 `git diff --stat` 看清会丢什么；宁可先 `git stash` 或复制到临时文件。
+  ②**验证闭环要落到「源码里有没有」而不是「jar 是新的」**：这次 jar 时间戳、日志版本号、
+  `initialized` 都正常，唯独源码是旧的——**构建产物新 ≠ 改动在**。
+  以后改完一律用一组正则逐项核对关键符号（`class NumBox` / `MAX_INTERVAL` / `isConfirmation` 等）。
+  ③dev.66 已把十项改动全部重做并逐项核对通过，jar 已安装。
 ## 2026-11-01 · 1.0.0-dev.65 面板第六轮（输入框不能热生效 + 高级页重做 + 属性子页）
 
 - **为什么**：用户第四轮实测 5 条。其中三条是同一类设计错误（**实时生效**导致的），
@@ -584,32 +599,3 @@
   逻辑坐标，写死常量在任何 scale 下都会错，只是错法不同。
   ②**压暗用原版 `extractBackground(...)`**，不要自己 `fill` 满屏黑——原版会按设置处理
   模糊/暗度，自绘会显得又黑又廉价，而且不吃"减少动态效果"之类的无障碍设置。
-  ③面板高度现在按**内容行数**算（份数越多卡片越高），不再是固定值——加内容时记得同步改 `contentH`。
-
-
-## 2026-10-31 · 1.7.1 首测启动炸：payload id 用了 `createType("multibody:state")`
-
-- **为什么**：`CustomPacketPayload.createType(String)` 收的是 **path**，内部走
-  `Identifier.withDefaultNamespace(path)` → 拼成 `minecraft:multibody:state`，冒号是非法字符，
-  类静态初始化直接抛 `IdentifierException` → `ExceptionInInitializerError` → **整个 main entrypoint 失败、游戏启动即崩**。
-  修 = 自己拼 `new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("multibody","state"))`。
-- **上下文影响**：
-  ①**`createType` 的签名看着像收完整 id，实际只收 path**——凡遇到「把 `ns:path` 字符串塞进
-  `Identifier` 家族 API」的地方，先确认对方要的是 path 还是完整 id；26.x 里这类方法名歧义不止一处。
-  ②**静态初始化里的错误会把 entrypoint 整段带崩**：报错栈看起来指向 `MultibodyServerNet.register`，
-  真凶却在 `MultibodyNetworking$StatePayload.<clinit>`。看到 `ExceptionInInitializerError` 要顺着
-  `Caused by` 往下找**第一个不是 loader 的帧**。
-  ③这类错误**编译期完全不报**（字符串是运行时才校验），所以「构建成功」不等于「能启动」——
-  新增 payload / 注册表键这类字符串常量时，要专门想到"它什么时候被校验"。
-
-
-## 2026-10-31 · 1.7.0 M4 第一波：客户端 companion = **控制面板**，不是 HUD
-
-- **为什么**：用户纠正了 M4 的形态——「HUD？啊，可能是我之前描述的问题，其实想要的是控制面板，
-  用快捷键/命令触发就行」。所以不做常驻 HUD，做成**按需弹出的面板**：快捷键（默认 M）+ 客户端命令
-  `/multibodypanel` 两条入口，面板里看全所有身体并直接点按钮发动作。
-- **上下文影响**：
-  ①**26.3 的 GUI 是"抽取渲染状态"模型**：`Screen.extractRenderState(GuiGraphicsExtractor,int,int,float)`，
-  没有旧的 `render(GuiGraphics,...)`，也没有 `GuiGraphics` 这个类（`javap` 直接找不到）。
-  绘制 API 在 `GuiGraphicsExtractor`：`fill / text / centeredText / blit / blitSprite`。
-  **以后写任何客户端界面，先 javap 这个类**，照旧版记忆写必然编译不过。
