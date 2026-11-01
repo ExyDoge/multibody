@@ -67,6 +67,18 @@ public final class MultibodySession {
      * 否则「挂起恢复 → disable」的合并就没有上限依据。
      */
     private final java.util.LinkedHashMap<Holder<Attribute>, Double> preAttrs = new java.util.LinkedHashMap<>();
+
+    /**
+     * 实体 UUID → **当前承载的身体编号**（1.9.0）。
+     *
+     * <p>为什么需要：换身是「真身与某具假人互换状态」，实体对象本身不变。于是面板上
+     * 「按实体排」会觉得顺序永远不动、「按操控者排」又会让整份名单位移。
+     * 用户要的是**身体编号固定、实体跟着编号走**——所以这里记录"这个实体现在装的是第几号身体"，
+     * 换身时两个实体的编号互换，面板按编号排序即可。
+     *
+     * <p>初始：self → 0，第 i 具假人 → i。换身 self↔k 后：self → k，该假人 → 它原来承载的那个号。
+     */
+    private final java.util.Map<UUID, Integer> heldSlot = new java.util.HashMap<>();
     /**
      * 本次会话的**生效配置快照**（1.8.13）：`split_attributes` 与 `attribute_floors`
      * 在启用那一刻从 config 抄进会话，之后 config 怎么改都不影响这个会话。
@@ -823,11 +835,47 @@ public final class MultibodySession {
     private void switchTo(FakePlayerManager.FakeEntry target) {
         ServerPlayer fake = target.player();
         finishActiveBody();
+        swapHeldSlot(self.getUUID(), fake.getUUID());
         swapPlayerState(self, fake);
         transferAggro(self, fake);
         self.level().playSound(null, self.getX(), self.getY(), self.getZ(),
             SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 1.0f, 1.0f);
         self.sendOverlayMessage(Component.literal("→ 已切到下一具分身"));
+    }
+
+    /** 交换两个实体"承载的身体编号"：换身后 self 拿分身那份、分身拿 self 那份 */
+    private void swapHeldSlot(UUID a, UUID b) {
+        int sa = slotOf(a);
+        int sb = slotOf(b);
+        heldSlot.put(a, sb);
+        heldSlot.put(b, sa);
+    }
+
+    /** 实体当前承载的身体编号（没登记过就按 slot 推算：self=0，假人取它自己的 slot） */
+    public int slotOf(UUID body) {
+        Integer v = heldSlot.get(body);
+        if (v != null) {
+            return v;
+        }
+        if (self != null && body.equals(self.getUUID())) {
+            return 0;
+        }
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            if (e.player().getUUID().equals(body)) {
+                return e.slot();
+            }
+        }
+        return 0;
+    }
+
+    /** 面板用：全部活身体的 (身体编号 → 实体)，按编号升序 */
+    public java.util.Map<Integer, ServerPlayer> bodiesBySlot() {
+        java.util.TreeMap<Integer, ServerPlayer> out = new java.util.TreeMap<>();
+        out.put(slotOf(self.getUUID()), self);
+        for (FakePlayerManager.FakeEntry e : fakes) {
+            out.put(slotOf(e.player().getUUID()), e.player());
+        }
+        return out;
     }
 
     /** 怪物仇恨按 UUID 锁实体——换魂后把周围以真身为目标的怪改写到留在原地的分身 */

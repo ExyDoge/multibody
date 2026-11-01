@@ -167,6 +167,24 @@ public final class MultibodyServerNet {
         LAST.remove(player);
     }
 
+    /**
+     * 造一条身体视图。
+     *
+     * <p>⚠ 这里有个容易搞错的地方：**「slot 0」那一格并不总是 self 实体**。
+     * 换身是"真身与某具假人互换状态"，真身实体永远占 slot 0 的位置，
+     * 但它当前携带的是**哪一份灵魂**取决于 cursor。所以：self 实体永远是 slot 0，
+     * 而"现在轮到谁"由 {@code cursor} 决定，面板只负责把 self 标出来。
+     */
+    private static MultibodyNetworking.BodyView viewOf(int slot, ServerPlayer body, boolean isSelfSlot) {
+        return new MultibodyNetworking.BodyView(slot, body.getGameProfile().name(),
+            body.getHealth(), body.getMaxHealth(),
+            body.getFoodData().getFoodLevel(), MultibodyHunger.capOf(body),
+            attrOf(body, Attributes.MOVEMENT_SPEED),
+            attrOf(body, Attributes.BLOCK_INTERACTION_RANGE),
+            attrOf(body, Attributes.ENTITY_INTERACTION_RANGE),
+            (float) MultibodyCapacity.capOf(body), false, isSelfSlot);
+    }
+
     private static float attrOf(ServerPlayer body, net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> a) {
         AttributeInstance inst = body.getAttribute(a);
         return inst == null ? 0f : (float) inst.getBaseValue();
@@ -199,31 +217,27 @@ public final class MultibodyServerNet {
             return new MultibodyNetworking.StatePayload(false, revive, pull,
                 "-", intervalSec, intervalSec, 0, null, null, global, List.of());
         }
+        // ⚠ 视图列表按 **slot 固定排序**，不按「谁在操控」重排。
+        //   以前第 0 项恒为 self 实体，而换身只是互换状态、实体对象不变——
+        //   于是面板上的顺序永远不动，玩家看不出"现在轮到谁"。
+        //   现在：每具身体按 slot 占固定位置；当前操控的那具用 self 的实时数据（并标 self=true），
+        //   其余用各自实体或待复活快照的数据。这样箭头会在固定列表里跳行，一眼看出轮到谁。
         List<MultibodyNetworking.BodyView> views = new ArrayList<>();
-        // 第 0 项 = 你自己（主视角那具），名字用玩家本名
-        views.add(new MultibodyNetworking.BodyView(0, player.getGameProfile().name(),
-            player.getHealth(), player.getMaxHealth(),
-            player.getFoodData().getFoodLevel(), MultibodyHunger.capOf(player),
-            attrOf(player, Attributes.MOVEMENT_SPEED),
-            attrOf(player, Attributes.BLOCK_INTERACTION_RANGE),
-            attrOf(player, Attributes.ENTITY_INTERACTION_RANGE),
-            (float) MultibodyCapacity.capOf(player), false));
-        for (FakePlayerManager.FakeEntry e : session.fakes()) {
-            ServerPlayer fake = e.player();
-            views.add(new MultibodyNetworking.BodyView(e.slot(), fake.getGameProfile().name(),
-                fake.getHealth(), fake.getMaxHealth(),
-                fake.getFoodData().getFoodLevel(), MultibodyHunger.capOf(fake),
-                attrOf(fake, Attributes.MOVEMENT_SPEED),
-                attrOf(fake, Attributes.BLOCK_INTERACTION_RANGE),
-                attrOf(fake, Attributes.ENTITY_INTERACTION_RANGE),
-                (float) MultibodyCapacity.capOf(fake), false));
+        // 按**身体编号**排序，不按实体。「换身」是互换实体承载的编号，所以编号固定、实体跟着编号走。
+        // self=true 那一行 = 当前操控的身体，面板据此画 ▶ 和「你」。
+        java.util.Map<Integer, ServerPlayer> bySlot = session.bodiesBySlot();
+        for (java.util.Map.Entry<Integer, ServerPlayer> en : bySlot.entrySet()) {
+            ServerPlayer body = en.getValue();
+            boolean isSelf = body == player;
+            views.add(viewOf(en.getKey(), body, isSelf));
         }
         for (RevivingBody rb : session.revivings()) {
             views.add(new MultibodyNetworking.BodyView(rb.slot(), rb.name(),
                 0f, (float) rb.maxHealth(), 0, rb.hungerCap(),
                 (float) rb.speed(), (float) rb.blockReach(), (float) rb.entityReach(),
-                (float) rb.capacity(), true));
+                (float) rb.capacity(), true, false));
         }
+        views.sort(java.util.Comparator.comparingInt(MultibodyNetworking.BodyView::slot));
         MinecraftServer srv2 = player.level().getServer();
         MultibodyNetworking.SessionDebug debug = new MultibodyNetworking.SessionDebug(
             session.cursor(), session.ticksUntilSwitch(),

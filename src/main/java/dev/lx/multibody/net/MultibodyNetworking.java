@@ -32,7 +32,7 @@ public final class MultibodyNetworking {
      */
     public record BodyView(int slot, String name, float health, float maxHealth,
                            int food, int foodCap, float speed, float blockReach, float entityReach,
-                           float capacity, boolean reviving) {
+                           float capacity, boolean reviving, boolean self) {
         static void write(FriendlyByteBuf buf, BodyView v) {
             buf.writeVarInt(v.slot);
             buf.writeUtf(v.name, 32);
@@ -45,12 +45,13 @@ public final class MultibodyNetworking {
             buf.writeFloat(v.entityReach);
             buf.writeFloat(v.capacity);
             buf.writeBoolean(v.reviving);
+            buf.writeBoolean(v.self);
         }
 
         static BodyView read(FriendlyByteBuf buf) {
             return new BodyView(buf.readVarInt(), buf.readUtf(32), buf.readFloat(), buf.readFloat(),
                 buf.readVarInt(), buf.readVarInt(), buf.readFloat(), buf.readFloat(),
-                buf.readFloat(), buf.readFloat(), buf.readBoolean());
+                buf.readFloat(), buf.readFloat(), buf.readBoolean(), buf.readBoolean());
         }
     }
 

@@ -8,6 +8,9 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -46,6 +49,8 @@ public final class PanelScreen extends Screen {
     private static final int COLOR_HEALTH = 0xFFCC4444;
     private static final int COLOR_GOOD = 0xFF7FD07F;
     private static final int COLOR_BAR_BG = 0xFF303036;
+    /** 页签选中下划线 / 强调元素（与血条红色、成功绿区分开） */
+    private static final int COLOR_ACCENT = 0xFF6AA8E0;
 
     private static final int TAB_STATUS = 0;
     private static final int TAB_PLAY = 1;
@@ -92,6 +97,42 @@ public final class PanelScreen extends Screen {
     private final List<AbstractWidget> tabStatusWidgets = new ArrayList<>();
     private final List<AbstractWidget> tabPlayWidgets = new ArrayList<>();
     private final List<AbstractWidget> tabAdvWidgets = new ArrayList<>();
+
+    /**
+     * 页签按钮：用原版的 {@code widget/tab*} sprite 画，而不是自定义方块。
+     *
+     * <p>为什么要包一层：原版 {@code Button} 固定画 {@code widget/button}，
+     * 而 jar 里**已经有** `tab / tab_highlighted / tab_selected / tab_selected_highlighted`
+     * 四张 sprite（nine_slice，border 2/2/2/0）——直接复用就和「世界类型／自定义」那种
+     * 按钮长得一模一样，也不必自己凑渐变和描边。
+     */
+    private static final class TabButton extends Button {
+        private static final Identifier TAB = Identifier.withDefaultNamespace("widget/tab");
+        private static final Identifier TAB_HL = Identifier.withDefaultNamespace("widget/tab_highlighted");
+        private static final Identifier TAB_SEL = Identifier.withDefaultNamespace("widget/tab_selected");
+        private static final Identifier TAB_SEL_HL =
+            Identifier.withDefaultNamespace("widget/tab_selected_highlighted");
+
+        private boolean selected;
+
+        TabButton(int x, int y, int w, int h, Component msg, OnPress onPress) {
+            super(x, y, w, h, msg, onPress, DEFAULT_NARRATION);
+        }
+
+        void setSelected(boolean v) {
+            this.selected = v;
+        }
+
+        @Override
+        protected void extractContents(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+            Identifier sprite = selected
+                ? (isHoveredOrFocused() ? TAB_SEL_HL : TAB_SEL)
+                : (isHoveredOrFocused() ? TAB_HL : TAB);
+            g.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, getX(), getY(), getWidth(), getHeight());
+            this.extractDefaultLabel(g.textRendererForWidget(this,
+                GuiGraphicsExtractor.HoveredTextEffects.NONE));
+        }
+    }
 
     PanelScreen() {
         super(Component.literal("多身控制面板"));
@@ -147,11 +188,12 @@ public final class PanelScreen extends Screen {
         String[] names = {"状态", "玩法", "高级"};
         for (int i = 0; i < 3; i++) {
             final int idx = i;
-            tabButtons[i] = addRenderableWidget(Button.builder(Component.literal(names[i]),
-                    b -> switchTab(idx))
-                .tooltip(i == 2 ? tip("改完基本不动的开关、以及需要知道但很少改的信息。")
-                    : Tooltip.create(Component.empty()))
-                .build());
+            TabButton tb = new TabButton(0, 0, 100, STEP_H, Component.literal(names[i]),
+                b -> switchTab(idx));
+            tb.setTooltip(i == 2 ? tip("改完基本不动的开关、以及需要知道但很少改的信息。")
+                : tip(i == 1 ? "常改的旋钮：周期、顺序、死亡路线、救场。"
+                    : "看一眼现在什么状态。"));
+            tabButtons[i] = addRenderableWidget(tb);
         }
 
         // ——— 状态页 ———
@@ -463,57 +505,81 @@ public final class PanelScreen extends Screen {
         place(resetButton, left + PAD, y + 6, 132, STEP_H);
     }
 
-    /** 服务端推来新状态 / 面板刚打开 / 切页签：按状态刷新文案与可用性 */
+    /**
+     * 服务端推来新状态 / 面板刚打开 / 切页签：刷新文案与可用性。
+     *
+     * <p>🔴 **本方法必须给每一个控件调用一次 {@link #setEnabled}。**
+     * 上一版只给 5 个按钮重算 active，其余直接 {@code active=false} 关掉就不再打开——
+     * 表现为「切到别的页签再切回来，按钮全变成灰的」（用户实测）。
+     * **漏掉任何一个控件 = 它就永久禁用。**
+     */
     void onState() {
         MultibodyNetworking.StatePayload s = MultibodyClient.state();
         boolean active = s != null && s.active();
+        MultibodyNetworking.GlobalView g = s == null ? null : s.global();
+        boolean randomMode = s != null && s.intervalMaxSec() > s.intervalMinSec();
+        boolean onPlay = tab == TAB_PLAY;
+        boolean onAdv = tab == TAB_ADV;
+        boolean onStatus = tab == TAB_STATUS;
 
-        // 页签高亮
+        // ——— 页签本身永远可点 ———
+        for (Button b : tabButtons) {
+            setEnabled(b, true, true);
+        }
+        // 页签的选中态走 sprite（tab_selected），不用 ● 前缀
         for (int i = 0; i < 3; i++) {
-            if (tabButtons[i] != null) {
-                tabButtons[i].setMessage(Component.literal(
-                    switch (i) {
-                        case TAB_STATUS -> "状态";
-                        case TAB_PLAY -> "玩法";
-                        default -> "高级";
-                    }));
+            if (tabButtons[i] instanceof TabButton tb) {
+                tb.setSelected(i == tab);
             }
         }
-        if (s == null) {
-            applyTabVisibility();
-            return;
-        }
+        setEnabled(closeButton, true, true);
 
-        // 状态页
+        // ——— 状态页 ———
         if (enableButton != null) {
             enableButton.setMessage(Component.literal(active ? "改份数…" : "开启多身…"));
         }
-        if (switchButton != null) {
-            switchButton.active = active && s.bodies().size() > 1;
-        }
-        if (disableButton != null) {
-            disableButton.active = active;
-        }
+        setEnabled(enableButton, onStatus, true);
+        setEnabled(switchButton, onStatus, active && s != null && s.bodies().size() > 1);
+        setEnabled(disableButton, onStatus, active);
 
-        // 玩法页：分段按钮靠 active 表示"选中"，比文字前缀更省宽度
-        MultibodyNetworking.GlobalView g = s.global();
-        boolean randomMode = s.intervalMaxSec() > 0 && s.intervalMaxSec() != s.intervalMinSec();
+        // ——— 玩法页 ———
+        // 分段按钮用"● "前缀表示选中，不用 active（active 已经被"是否本页"占用了）
         markSelected(intervalFixedButton, !randomMode);
         markSelected(intervalRandomButton, randomMode);
-        markSelected(orderTurnButton, !g.randomOrder());
-        markSelected(orderRandomButton, g.randomOrder());
-        markSelected(reviveOnButton, s.revive());
-        markSelected(reviveOffButton, !s.revive());
-        markSelected(pullOnButton, s.damagePull());
-        markSelected(pullOffButton, !s.damagePull());
-        if (intervalMaxMinus != null) {
-            boolean canRandom = active;
-            intervalMaxMinus.active = canRandom && randomMode;
-            intervalMaxPlus.active = canRandom && randomMode;
-        }
+        setEnabled(intervalFixedButton, onPlay, true);
+        setEnabled(intervalRandomButton, onPlay, true);
+        setEnabled(intervalMinus, onPlay, true);
+        setEnabled(intervalPlus, onPlay, true);
+        // 随机上限只在随机模式有意义
+        setEnabled(intervalMaxMinus, onPlay, randomMode);
+        setEnabled(intervalMaxPlus, onPlay, randomMode);
 
-        // 高级页
-        if (advancedBools[0] != null) {
+        if (g != null) {
+            markSelected(orderTurnButton, !g.randomOrder());
+            markSelected(orderRandomButton, g.randomOrder());
+            markSelected(reviveOnButton, s.revive());
+            markSelected(reviveOffButton, !s.revive());
+            markSelected(pullOnButton, s.damagePull());
+            markSelected(pullOffButton, !s.damagePull());
+        }
+        setEnabled(orderTurnButton, onPlay, true);
+        setEnabled(orderRandomButton, onPlay, true);
+        setEnabled(reviveOnButton, onPlay, true);
+        setEnabled(reviveOffButton, onPlay, true);
+        setEnabled(pullOnButton, onPlay, true);
+        setEnabled(pullOffButton, onPlay, true);
+        setEnabled(suppressMinus, onPlay, true);
+        setEnabled(suppressPlus, onPlay, true);
+        setEnabled(warnMinus, onPlay, true);
+        setEnabled(warnPlus, onPlay, true);
+
+        // ——— 高级页 ———
+        setEnabled(essenceMinus, onAdv, true);
+        setEnabled(essencePlus, onAdv, true);
+        for (Button b : advancedBools) {
+            setEnabled(b, onAdv, true);
+        }
+        if (g != null && advancedBools[0] != null) {
             advancedBools[0].setMessage(Component.literal("闲置掉饥饿 " + onOff(g.idleHunger())));
             advancedBools[1].setMessage(Component.literal("进 tab " + onOff(g.showInTab())));
             advancedBools[2].setMessage(Component.literal("招幻翼 " + onOff(g.warnPhantom())));
@@ -522,42 +588,52 @@ public final class PanelScreen extends Screen {
         if (debugButton != null) {
             debugButton.setMessage(Component.literal("调试 HUD " + onOff(MultibodyClient.debugHudOn())));
         }
-        if (resetButton != null) {
-            resetButton.active = !active;
-        }
+        setEnabled(debugButton, onAdv, true);
+        // 重置要求无会话（有会话时摊分语义会打架，与 /multibody reset 的限制一致）
+        setEnabled(resetButton, onAdv, !active);
 
         if (this.minecraft != null) {
             layoutWidgets();
         }
-        // ⚠ 必须放在最后：上面按状态算了一堆 active，这里按页签把不属于当前页的统一关掉。
-        //   顺序反了 = 状态计算把 active 又打开 = 幽灵按钮回来。
-        applyTabVisibility();
+        applyTabVisible();
     }
 
     /**
-     * 按当前页签显示/隐藏 widget。
+     * 按当前页签显示/隐藏 widget —— **只管 visible，不管 active**。
      *
-     * <p>🔴 **必须连 active 一起关**：实测 {@code AbstractWidget.mouseClicked} 只看
-     * {@code isActive()}、**不看 visible**（javap 实证：第一个分支就是 {@code isActive()}，
-     * 整个方法里没有 visible 的读取）。只设 visible 的话，别的页签上那些"看不见"的按钮
-     * 仍然会被点到——表现是"点空白处乱改设置"，比崩溃更难查。
-     *
-     * <p>⚠ 因此本方法必须在 {@link #onState()} 的**最后**调用：前面那段按状态算 active，
-     * 这里再按页签把它们关掉。顺序反了的话，状态计算会把 active 又打开。
+     * <p>active 全部由 {@link #setEnabled} 负责（"本页 && 业务条件"一次算完）。
+     * 分成两步是因为 {@code AbstractWidget.mouseClicked} 只看 {@code isActive()}、
+     * **不看 visible**（javap 实证），所以"隐藏"必须靠 active=false 兜住，
+     * 而 active 的取值又必须同时考虑页签与业务条件——一处算清才不会被后面的覆盖。
      */
-    private void applyTabVisibility() {
-        gate(tabStatusWidgets, tab == TAB_STATUS);
-        gate(tabPlayWidgets, tab == TAB_PLAY);
-        gate(tabAdvWidgets, tab == TAB_ADV);
+    private void applyTabVisible() {
+        for (AbstractWidget w : tabStatusWidgets) {
+            w.visible = tab == TAB_STATUS;
+        }
+        for (AbstractWidget w : tabPlayWidgets) {
+            w.visible = tab == TAB_PLAY;
+        }
+        for (AbstractWidget w : tabAdvWidgets) {
+            w.visible = tab == TAB_ADV;
+        }
     }
 
-    private static void gate(List<AbstractWidget> widgets, boolean onTab) {
-        for (AbstractWidget w : widgets) {
-            w.visible = onTab;
-            if (!onTab) {
-                w.active = false;
-            }
+    /**
+     * 设置某个控件的"启用态"。
+     *
+     * <p>🔴 **这是唯一允许写 {@code active} 的地方。** 上一版直接
+     * {@code w.active = false} 把非当前页签的控件关掉，而 {@link #onState()} 只给少数几个
+     * 按钮重算 active —— 结果**离开一次页签，那些按钮就永久禁用**（用户实测：
+     * 从别的面板切回来，连「开启多身」都点不了了）。
+     *
+     * <p>正确做法：启用态 = 本页签 && 业务条件。两个条件都集中在这里算，
+     * 业务代码只声明"我这条在什么条件下可用"。
+     */
+    private void setEnabled(AbstractWidget w, boolean onTab, boolean businessOk) {
+        if (w == null) {
+            return;
         }
+        w.active = onTab && businessOk;
     }
 
     /** 选中态只改颜色语义——不影响点击（点已选中的仍是幂等写回） */
@@ -591,13 +667,8 @@ public final class PanelScreen extends Screen {
         g.fill(left, top, left + pw, top + ph, COLOR_BG);
         g.outline(left, top, pw, ph, COLOR_BORDER);
 
-        // 页签底色：选中的那条画亮一档（原版按钮本身没有"选中"样式）
-        int inner = pw - PAD * 2;
-        int gap = 4;
-        int tabW = (inner - gap * 2) / 3;
+        // 选中态由 TabButton 的 tab_selected sprite 表达，这里不再额外画下划线
         int tabY = top + PAD;
-        g.fill(left + PAD + (tabW + gap) * tab, tabY + STEP_H - 2,
-            left + PAD + (tabW + gap) * tab + tabW, tabY + STEP_H, COLOR_GOOD);
 
         int contentTop = tabY + STEP_H + 10;
         switch (tab) {
@@ -647,7 +718,8 @@ public final class PanelScreen extends Screen {
         g.text(this.font, s.secondsUntilSwitch() + "s",
             left + pw - PAD - 28, barY, COLOR_DIM);
 
-        // 身体列表
+        // 身体列表：**按 slot 固定排序**（服务端已排好），当前操控那具用 ▶ +「你」标出。
+        // 顺序不动、只有箭头跳行 —— 这样每次切换的变化最容易被注意到。
         int rowY = y + 26;
         int markerW = 9;
         int nameW = 34;
@@ -656,13 +728,13 @@ public final class PanelScreen extends Screen {
         int foodX = hpX + 44;
         int capX = left + pw - PAD;
         for (MultibodyNetworking.BodyView v : s.bodies()) {
-            boolean self = v.slot() == 0;
-            if (self) {
+            boolean isSelf = v.self();
+            if (isSelf) {
                 g.text(this.font, "▶", left + PAD, rowY, COLOR_GOOD);
             }
-            String name = self ? "你" : "m" + v.slot();
+            String name = isSelf ? "你" : "m" + v.slot();
             g.text(this.font, name, left + PAD + markerW, rowY,
-                v.reviving() ? COLOR_DIM : (self ? COLOR_GOOD : COLOR_TEXT));
+                v.reviving() ? COLOR_DIM : (isSelf ? COLOR_GOOD : COLOR_TEXT));
             if (v.reviving()) {
                 g.text(this.font, "待复活 · 轮到时回归",
                     left + PAD + markerW + nameW, rowY, COLOR_DIM);
