@@ -243,7 +243,9 @@ public final class MultibodyCommand {
         player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED).setBaseValue(0.10);
         player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.BLOCK_INTERACTION_RANGE).setBaseValue(4.5);
         player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ENTITY_INTERACTION_RANGE).setBaseValue(3.0);
-        // 属性池里的属性也回原版默认（分过份就说明它们被动过）
+        // 属性池里的属性也回原版默认（分过份就说明它们被动过）。
+        // 这里用 config 而不是会话快照：reset 只允许在无会话时跑（上面已挡住），
+        // 而 config 里的名单就是"下次 enable 会用哪些"——正是该清理的范围。
         for (String name : dev.lx.multibody.MultibodyConfig.get().splitAttributes()) {
             net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> holder =
                 MultibodySession.holderOf(name);

@@ -67,6 +67,17 @@ public final class MultibodySession {
      * 否则「挂起恢复 → disable」的合并就没有上限依据。
      */
     private final java.util.LinkedHashMap<Holder<Attribute>, Double> preAttrs = new java.util.LinkedHashMap<>();
+    /**
+     * 本次会话的**生效配置快照**（1.8.13）：`split_attributes` 与 `attribute_floors`
+     * 在启用那一刻从 config 抄进会话，之后 config 怎么改都不影响这个会话。
+     *
+     * <p><b>为什么改</b>：config 里别的键（`default_interval` 等）本来就只是"没被玩家改过时的初值"，
+     * 而这两个键却是**直接生效**的——同一个文件里混了两种语义，面板上也没法如实显示
+     * "当前会话用的是哪套"。现在统一成：<b>config 只管新会话开始时用什么，实际生效值在存档里</b>。
+     * 这样面板上就能标"存档"徽章，而不会让人以为改 config 会立刻变。
+     */
+    private final List<String> splitAttrNames = new ArrayList<>();
+    private double floorMaxHealth, floorSpeed, floorBlockReach, floorEntityReach;
 
     public MultibodySession(ServerPlayer self, List<FakePlayerManager.FakeEntry> fakes, SwitchMode mode) {
         this.self = self;
@@ -82,6 +93,32 @@ public final class MultibodySession {
         this.preSpeed = attrBase(self, Attributes.MOVEMENT_SPEED);
         this.preBlockReach = attrBase(self, Attributes.BLOCK_INTERACTION_RANGE);
         this.preEntityReach = attrBase(self, Attributes.ENTITY_INTERACTION_RANGE);
+        adoptConfigSnapshot();
+    }
+
+    /**
+     * 把「会直接影响均分结果」的 config 项抄进会话（只在**新会话开始时**发生）。
+     * 恢复挂起会话时若快照里没有这些字段（1.8.12 及以前写的），也走这里按当前 config 对账——
+     * 这是 1.6.1 定下的规矩：老快照缺字段要重新对账，不能静默跳过。
+     */
+    private void adoptConfigSnapshot() {
+        var cfg = dev.lx.multibody.MultibodyConfig.get();
+        splitAttrNames.clear();
+        splitAttrNames.addAll(cfg.splitAttributes());
+        floorMaxHealth = cfg.floorMaxHealth();
+        floorSpeed = cfg.floorSpeed();
+        floorBlockReach = cfg.floorBlockReach();
+        floorEntityReach = cfg.floorEntityReach();
+    }
+
+    /** 会话内生效的属性池（属性 id 字符串，用于落盘 / 面板展示） */
+    public List<String> splitAttrNamesInUse() {
+        return List.copyOf(splitAttrNames);
+    }
+
+    /** 会话内生效的保底值，顺序 = {生命, 移速, 方块交互, 实体交互} */
+    public double[] floorsInUse() {
+        return new double[]{floorMaxHealth, floorSpeed, floorBlockReach, floorEntityReach};
     }
 
     public ServerPlayer self() {
@@ -209,11 +246,13 @@ public final class MultibodySession {
         preBlockReach = attrBase(self, Attributes.BLOCK_INTERACTION_RANGE);
         preEntityReach = attrBase(self, Attributes.ENTITY_INTERACTION_RANGE);
         int n = fakes.size() + 1;
-        var cfg = dev.lx.multibody.MultibodyConfig.get();
-        double maxHealth = Math.max(cfg.floorMaxHealth(), preMaxHealth / n);
-        double speed = Math.max(cfg.floorSpeed(), preSpeed / n);
-        double blockReach = Math.max(cfg.floorBlockReach(), preBlockReach / n);
-        double entityReach = Math.max(cfg.floorEntityReach(), preEntityReach / n);
+        // 保底值取**会话内快照**（1.8.13）：config 只在会话开始时抄一次，之后改 config 不影响本会话。
+        // 好处是「重新摊分」和「首次摊分」用同一套参数——否则改 config 后 count 一下，
+        // 一半身体按新保底、一半按旧的，合并时对不上账。
+        double maxHealth = Math.max(floorMaxHealth, preMaxHealth / n);
+        double speed = Math.max(floorSpeed, preSpeed / n);
+        double blockReach = Math.max(floorBlockReach, preBlockReach / n);
+        double entityReach = Math.max(floorEntityReach, preEntityReach / n);
         applyCaps(self, maxHealth, speed, blockReach, entityReach);
         for (FakePlayerManager.FakeEntry e : fakes) {
             applyCaps(e.player(), maxHealth, speed, blockReach, entityReach);
@@ -506,6 +545,7 @@ public final class MultibodySession {
                                             double preBlockReach, double preEntityReach,
                                             int cursor, int ticksUntilSwitch,
                                             java.util.Map<String, Double> preSplitBases,
+                                            List<String> splitAttrs, double[] floors,
                                             List<RevivingBody> frozen) {
         MultibodySession session = new MultibodySession(self, fakes, mode);
         // 待复活槽按 slot 升序接在活身体之后——switchToNext() 用 cursor 做
@@ -519,6 +559,17 @@ public final class MultibodySession {
         session.preEntityReach = preEntityReach;
         session.cursor = cursor;
         session.ticksUntilSwitch = Math.max(1, ticksUntilSwitch);
+        // 会话自己的配置快照：老快照（1.8.12 及以前）没有这两个字段 → null，保留构造器按当前 config 抄的那份
+        if (splitAttrs != null) {
+            session.splitAttrNames.clear();
+            session.splitAttrNames.addAll(splitAttrs);
+        }
+        if (floors != null && floors.length == 4) {
+            session.floorMaxHealth = floors[0];
+            session.floorSpeed = floors[1];
+            session.floorBlockReach = floors[2];
+            session.floorEntityReach = floors[3];
+        }
         if (preSplitBases != null) {
             for (var entry : preSplitBases.entrySet()) {
                 Holder<Attribute> holder = holderOf(entry.getKey());
@@ -555,10 +606,10 @@ public final class MultibodySession {
         return java.util.Collections.unmodifiableSet(preAttrs.keySet());
     }
 
-    /** config split_attributes → 已注册属性（未知名字 warn 后忽略，去重且排除四项基础 cap） */
-    private static List<Holder<Attribute>> splitPool() {
+    /** 会话内 split_attributes 快照 → 已注册属性（未知名字 warn 后忽略，去重且排除四项基础 cap） */
+    private List<Holder<Attribute>> splitPool() {
         List<Holder<Attribute>> out = new ArrayList<>();
-        for (String name : dev.lx.multibody.MultibodyConfig.get().splitAttributes()) {
+        for (String name : splitAttrNames) {
             Holder<Attribute> holder = holderOf(name);
             if (holder == null) {
                 Multibody.LOGGER.warn("[multibody] split_attributes: 未知属性 {}（已忽略）", name);
@@ -582,15 +633,18 @@ public final class MultibodySession {
     }
 
     /**
-     * 恢复挂起会话后，把「当前 config 的属性池」与快照对账（1.6.0 实测缺口）。
+     * 恢复挂起会话后，把「会话自己的属性池快照」与 `preAttrs` 对账。
      *
-     * 为什么需要：`splitBases` 只在挂起那一刻写。若玩家在**挂起期间**改了
-     * `split_attributes`（或快照本来就是 1.5.1 时代写的、压根没有 splitBases），
-     * 恢复出来的会话 preAttrs 是空的 → 那些属性**根本不参与均分**，
-     * 玩家看到的仍是满值（用户实测：「一开始 attack_damage 好像溢出了，重新 enable 后才正常」）。
+     * <p><b>1.8.13 语义变化</b>：属性池不再是"每次读 config"，而是启用时抄进会话。
+     * 所以这里对账的是「**会话快照里说要用哪些属性**」vs「恢复出来的 preAttrs 里实际有哪些」。
      *
-     * 对账规则：config 里有、preAttrs 里没有 → 以当前基值为 pre 补进来并当场摊分；
-     * preAttrs 里有、config 里已经没有 → **保留**（它已经在各身体 .dat 里被摊薄了，
+     * <p>为什么仍然需要：`splitBases` 只在挂起那一刻写。若快照来自 1.5.1 时代、压根没有
+     * `splitBases`，恢复出来的 `preAttrs` 是空的 → 那些属性**根本不参与均分**，
+     * 玩家看到的仍是满值（1.6.0 实测：「一开始 attack_damage 好像溢出了，重新 enable 后才正常」）。
+     * 老快照还会缺 `split_attributes` 本身——那时会话构造器已经按当前 config 补过了。
+     *
+     * <p>对账规则：**会话名单里有、preAttrs 里没有** → 以当前基值为 pre 补进来并当场摊分；
+     * **preAttrs 里有、名单里已经没有** → **保留**（它已经在各身体 .dat 里被摊薄了，
      * 留着才能在 mergeBack 时原样还回去，删了就是永久缩水）。
      */
     public void reconcileSplitPool() {

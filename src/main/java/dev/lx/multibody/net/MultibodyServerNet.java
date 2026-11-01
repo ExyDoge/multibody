@@ -139,7 +139,7 @@ public final class MultibodyServerNet {
                 : dev.lx.multibody.session.MultibodySettings.loadDamagePullOrDefault(
                     srv, player.getUUID(), cfg.damagePull());
             return new MultibodyNetworking.StatePayload(false, revive, pull,
-                cfg.randomOrder(), "-", 0, null, List.of());
+                cfg.randomOrder(), "-", 0, null, null, List.of());
         }
         List<MultibodyNetworking.BodyView> views = new ArrayList<>();
         // 第 0 项 = 你自己（主视角那具），名字用玩家本名
@@ -173,7 +173,14 @@ public final class MultibodyServerNet {
             (float) session.preBlockReach(), (float) session.preEntityReach(),
             srv2 == null ? 20 : dev.lx.multibody.session.MultibodySettings.loadHungerCap(srv2, player.getUUID()),
             srv2 == null ? 36f : (float) dev.lx.multibody.session.MultibodySettings.loadCapacity(srv2, player.getUUID()));
+        // 会话配置快照：面板「高级」页要显示**这个会话真正在用的**属性池与保底值，
+        // 而不是 config 文件里的（改了 config 但不重新 enable 的话两者并不相同）
+        double[] fl = session.floorsInUse();
+        MultibodyNetworking.SessionConfig sc = new MultibodyNetworking.SessionConfig(
+            session.splitAttrNamesInUse(),
+            (float) fl[0], (float) fl[1], (float) fl[2], (float) fl[3]);
         return new MultibodyNetworking.StatePayload(true, session.revive(), session.damagePull(),
-            cfg.randomOrder(), session.mode().describe(), session.secondsUntilSwitch(), debug, views);
+            cfg.randomOrder(), session.mode().describe(), session.secondsUntilSwitch(),
+            debug, sc, views);
     }
 }

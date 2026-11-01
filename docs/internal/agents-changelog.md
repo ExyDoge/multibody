@@ -3,6 +3,28 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
+## 2026-11-01 · 1.8.13 config 语义统一：只给默认值，实际生效值在会话里
+
+- **为什么**：用户指出「参与均分的属性和保底值如果现在不能动态改的话……让这两个随存档的值固定，
+  mod 的 config 主要管"默认值"，不管实际生效的东西」。核对后确认这是**真不一致**：
+  `config/multibody.json` 里其他键都只是"没被玩家改过时的初值"，唯独
+  `split_attributes` 与 `attribute_floors` 是**直接生效**的（改了重进世界，已有会话立刻变）。
+  同一个文件混了两种语义，README 里写的"config 是出厂默认值"也就是假的。
+- **上下文影响**：
+  ①**判定标准统一成一句话**：**config 只管「新会话开始时用什么」，实际生效的值一律在会话/存档里。**
+  `MultibodySession` 新增 `splitAttrNames` + 四项 `floor*`，构造器里 `adoptConfigSnapshot()`
+  抄一次；`splitWith()` 与 `splitPool()` 之后一律读会话字段，不再碰 config。
+  ②**恢复路径按 1.6.1 的既定规矩对账**：`multibody-sessions.json` 新增 `splitAttrs` 与四个 `floor*`；
+  老快照（1.8.12 及以前）没有这些字段 → 传 null，让会话保留构造器按**当前 config** 抄的那份。
+  **不是静默跳过**——跳过就等于用旧默认值算，和 1.6.1 修的是同一类坑。
+  ③**顺带修掉一个潜在错账**：以前 `count`（重新摊分）走 `splitWith()` 会重读 config，
+  所以「改 config → count 一下」会出现**一半身体按新保底、一半按旧的**，合并时对不上。
+  现在摊分参数全程来自会话，不再有这种混合状态。
+  ④`StatePayload` 新增 `SessionConfig`（属性池名单 + 四项保底），面板「高级」页据此显示
+  **这个会话真正在用的值**，而不是 config 文件里的值——两者在"改了 config 但没重新 enable"时并不相同。
+  ⑤`/multibody reset` 仍按 config 名单清理：它本来就只允许在无会话时跑，
+  而 config 里的名单正是"下次 enable 会用哪些"，该清的就是这个范围。
+
 ## 2026-11-01 · GitHub 就绪：README / LICENSE / wrapper / 目录归位
 
 - **为什么**：用户决定把工程放到 GitHub。当前仓库缺三样"别人拿到手跑不起来或不敢用"的东西：

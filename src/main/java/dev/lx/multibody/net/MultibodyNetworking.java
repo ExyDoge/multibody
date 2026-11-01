@@ -82,10 +82,38 @@ public final class MultibodyNetworking {
         }
     }
 
+    /**
+     * 会话自己的配置快照（1.8.13）：面板「高级」页显示的是**这个会话真正在用的**值，
+     * 不是 config 文件里的值。null = 没有会话。
+     */
+    public record SessionConfig(List<String> splitAttrs, float floorMaxHealth, float floorSpeed,
+                                float floorBlockReach, float floorEntityReach) {
+        static void write(FriendlyByteBuf buf, SessionConfig c) {
+            buf.writeVarInt(c.splitAttrs.size());
+            for (String s : c.splitAttrs) {
+                buf.writeUtf(s, 96);
+            }
+            buf.writeFloat(c.floorMaxHealth);
+            buf.writeFloat(c.floorSpeed);
+            buf.writeFloat(c.floorBlockReach);
+            buf.writeFloat(c.floorEntityReach);
+        }
+
+        static SessionConfig read(FriendlyByteBuf buf) {
+            int n = buf.readVarInt();
+            List<String> attrs = new ArrayList<>(Math.min(n, 64));
+            for (int i = 0; i < n && i < 64; i++) {
+                attrs.add(buf.readUtf(96));
+            }
+            return new SessionConfig(attrs, buf.readFloat(), buf.readFloat(),
+                buf.readFloat(), buf.readFloat());
+        }
+    }
+
     /** 服务端 → 客户端：一次完整状态快照 */
     public record StatePayload(boolean active, boolean revive, boolean damagePull, boolean randomOrder,
                                String interval, int secondsUntilSwitch, SessionDebug debug,
-                               List<BodyView> bodies)
+                               SessionConfig sessionConfig, List<BodyView> bodies)
         implements CustomPacketPayload {
 
         // ⚠ 不能用 CustomPacketPayload.createType("multibody:state")：那个方法把字符串当 **path**，
@@ -108,6 +136,10 @@ public final class MultibodyNetworking {
             if (debug != null) {
                 SessionDebug.write(buf, debug);
             }
+            buf.writeBoolean(sessionConfig != null);
+            if (sessionConfig != null) {
+                SessionConfig.write(buf, sessionConfig);
+            }
             buf.writeVarInt(bodies.size());
             for (BodyView v : bodies) {
                 BodyView.write(buf, v);
@@ -122,12 +154,14 @@ public final class MultibodyNetworking {
             String interval = buf.readUtf(64);
             int seconds = buf.readVarInt();
             SessionDebug debug = buf.readBoolean() ? SessionDebug.read(buf) : null;
+            SessionConfig sessionConfig = buf.readBoolean() ? SessionConfig.read(buf) : null;
             int n = buf.readVarInt();
             List<BodyView> bodies = new ArrayList<>(Math.min(n, 64));
             for (int i = 0; i < n && i < 64; i++) {
                 bodies.add(BodyView.read(buf));
             }
-            return new StatePayload(active, revive, damagePull, randomOrder, interval, seconds, debug, bodies);
+            return new StatePayload(active, revive, damagePull, randomOrder, interval, seconds,
+                debug, sessionConfig, bodies);
         }
 
         @Override

@@ -98,6 +98,18 @@ public final class MultibodyPersist {
         if (!splitBases.isEmpty()) {
             o.add("splitBases", splitBases);
         }
+        // 会话自己的配置快照（1.8.13）：属性池名单 + 四项保底值。
+        // 存了它，config 之后怎么改都不影响这个会话；不存就只能按 config 重新猜。
+        JsonArray splitNames = new JsonArray();
+        for (String name : session.splitAttrNamesInUse()) {
+            splitNames.add(name);
+        }
+        o.add("splitAttrs", splitNames);
+        double[] fl = session.floorsInUse();
+        o.addProperty("floorMaxHealth", fl[0]);
+        o.addProperty("floorSpeed", fl[1]);
+        o.addProperty("floorBlockReach", fl[2]);
+        o.addProperty("floorEntityReach", fl[3]);
         JsonArray arr = new JsonArray();
         for (FakePlayerManager.FakeEntry e : bodies) {
             JsonObject b = new JsonObject();
@@ -183,10 +195,31 @@ public final class MultibodyPersist {
                 }
             }
         }
+        // 会话配置快照（1.8.13）：老快照没有这两个字段 → 传 null，让会话保留构造器按当前 config 抄的那份
+        List<String> splitAttrs = null;
+        JsonElement sa = o.get("splitAttrs");
+        if (sa != null && sa.isJsonArray()) {
+            splitAttrs = new ArrayList<>();
+            for (JsonElement e : sa.getAsJsonArray()) {
+                try {
+                    splitAttrs.add(e.getAsString());
+                } catch (Exception ignored) {
+                    Multibody.LOGGER.warn("[multibody] restore: bad splitAttrs entry");
+                }
+            }
+        }
+        double[] floors = null;
+        if (o.has("floorMaxHealth") && o.has("floorSpeed")
+            && o.has("floorBlockReach") && o.has("floorEntityReach")) {
+            floors = new double[]{
+                o.get("floorMaxHealth").getAsDouble(), o.get("floorSpeed").getAsDouble(),
+                o.get("floorBlockReach").getAsDouble(), o.get("floorEntityReach").getAsDouble()};
+        }
         MultibodySession session = MultibodySession.restored(owner, fakes, mode,
             o.get("preMaxHealth").getAsDouble(), o.get("preSpeed").getAsDouble(),
             o.get("preBlockReach").getAsDouble(), o.get("preEntityReach").getAsDouble(),
-            o.get("cursor").getAsInt(), o.get("ticks").getAsInt(), splitBases, frozen);
+            o.get("cursor").getAsInt(), o.get("ticks").getAsInt(), splitBases,
+            splitAttrs, floors, frozen);
         // 会话级开关不在快照里（settings 已经存了）——恢复时必须读回来，
         // 否则 session 用默认值，下一次挂起就把玩家选的 off 覆盖掉。
         // 从未改过的项落到 config 的出厂默认（1.3.0 的教训：读漏字段会静默覆盖玩家选择）。
