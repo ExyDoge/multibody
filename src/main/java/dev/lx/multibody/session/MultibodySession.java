@@ -873,9 +873,10 @@ public final class MultibodySession {
         // 切换提示只在调试 HUD 打开时显示：平时每 N 秒弹一次 action bar 是噪音
         // （用户 2026-11-01：「每调整一次左下角都会有提示，有点吵」）。
         // 客户端是否开调试 HUD 由 MultibodyServerNet 缓存（客户端启动时上报一次）。
-        if (dev.lx.multibody.net.MultibodyServerNet.debugHudOn(self.getUUID())) {
-            notifyDebug("→ 已切到 m" + slotOf(fake.getUUID()));
-        }
+        // ⚠ 读 **self 切换后**承载的号（= 你现在这具），不能读 fake 的号
+        //   （fake 拿到的是 self 的旧号，直接用它打会显示成上一具 —— 日志实测出现过 "已切到 m0"）
+        int nowHeld = slotOf(self.getUUID());
+        notifyDebug("→ 已切到 " + (nowHeld == 0 ? "你" : "m" + nowHeld));
     }
 
     /**
