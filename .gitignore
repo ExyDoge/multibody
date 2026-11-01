@@ -16,3 +16,4 @@ crash-reports/
 .DS_Store
 Thumbs.db
 *.log
+.dsh/
