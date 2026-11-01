@@ -2,31 +2,41 @@ package dev.lx.multibody.client;
 
 import dev.lx.multibody.net.MultibodyNetworking;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * 多身控制面板（M4）。
+ * 多身控制面板。
  *
- * <p><b>排版铁律</b>：所有几何都来自同一个 {@link #geometry()}，按钮与卡片用同一份坐标——
- * 1.7.0/1.7.1 的真实毛病不是文字截断，而是**三个按钮的坐标互相重叠**：
- * 分别摆在 {@code cx-96-4} / {@code cx-48} / {@code cx+4}、宽都是 96，
- * 第一个的右边界（{@code cx-4}）压进了第二个的左边界（{@code cx-48}），
- * 于是前两个按钮被后面的盖掉，看起来像文字被截断。现在从左边界累加 {@code (bw+gap)*i}。
+ * <p><b>1.9.0 重写：三页签 + 作用域徽章。</b>旧版把三排按钮平铺在一起——会话操作（低频）/
+ * 玩法开关（中频）/ 客户端本地（更低频）权重完全相同，而周期、顺序这些真正常改的**根本改不了**。
+ * 现在按"多久改一次"分层：状态（看）/ 玩法（常改）/ 高级（基本不动）。
  *
- * <p><b>压暗交给原版</b>：外层 {@code extractRenderStateWithTooltipAndSubtitles} 已经调过
- * {@code extractBackground}（字节码实证），这里再调一次会 "Can only blur once per frame" 直接崩。
+ * <p><b>为什么用页签而不是折叠面板</b>：原版 {@code Screen} 没有滚动容器，
+ * 折叠面板一旦超过屏幕高度就会溢出、没有滚动条可救。页签让每屏高度可控。
  *
- * <p><b>1.8.0</b>：第二排按钮放三个**开关**（死亡路线 / 受伤救场 / 调试 HUD）。
- * 用户定版「加快捷操作的话加载面板里最方便」——所以常用切换一律做成面板按钮，
- * 按钮文案自带当前值（"死亡路线：复活"），点一下就翻，不必记命令。
+ * <p><b>列表不重排</b>：当前操控的那具用箭头标出来，而不是排到第一行。
+ * 重排会让整份名单在每次切换时位移，玩家得重新找眼睛落点；固定顺序 + 箭头跳行，
+ * 变化本身反而最显眼。
+ *
+ * <p><b>排版铁律</b>（1.7.0/1.7.2 的教训，别删）：所有几何来自同一个 {@link #geometry()}；
+ * 按钮文案必须短（原版只裁不换行），解释放 Tooltip；宽度一律从 {@code font.width} 反推，
+ * 不写死像素——GUI scale 改的是逻辑分辨率。
  */
 public final class PanelScreen extends Screen {
-    private static final int PANEL_W = 320;
+    private static final int PANEL_W = 348;
     private static final int PAD = 10;
     private static final int BTN_H = 20;
+    private static final int STEP_H = 16;
     private static final int ROW_H = 13;
+    private static final int CONTROL_H = 18;
+
     private static final int COLOR_BG = 0xC8101014;
     private static final int COLOR_BORDER = 0xFF5A5A66;
     private static final int COLOR_TITLE = 0xFFFFFFFF;
@@ -34,49 +44,122 @@ public final class PanelScreen extends Screen {
     private static final int COLOR_DIM = 0xFF8A8A94;
     private static final int COLOR_WARN = 0xFFFFAA55;
     private static final int COLOR_HEALTH = 0xFFCC4444;
+    private static final int COLOR_GOOD = 0xFF7FD07F;
     private static final int COLOR_BAR_BG = 0xFF303036;
 
+    private static final int TAB_STATUS = 0;
+    private static final int TAB_PLAY = 1;
+    private static final int TAB_ADV = 2;
+    private int tab = TAB_STATUS;
+
+    // —— 页签按钮 ——
+    private final Button[] tabButtons = new Button[3];
+
+    // —— 状态页 ——
     private Button enableButton;
     private Button switchButton;
     private Button disableButton;
-    private Button reviveButton;
-    private Button pullButton;
+
+    // —— 玩法页 ——
+    private Button intervalFixedButton;
+    private Button intervalRandomButton;
+    private Button intervalMinus;
+    private Button intervalPlus;
+    private Button intervalMaxMinus;
+    private Button intervalMaxPlus;
+    private Button orderTurnButton;
+    private Button orderRandomButton;
+    private Button reviveOnButton;
+    private Button reviveOffButton;
+    private Button pullOnButton;
+    private Button pullOffButton;
+    private Button suppressMinus;
+    private Button suppressPlus;
+    private Button warnMinus;
+    private Button warnPlus;
+
+    // —— 高级页 ——
+    private Button essenceMinus;
+    private Button essencePlus;
+    private final Button[] advancedBools = new Button[4];
     private Button debugButton;
+    private Button resetButton;
+
+    // —— 底部（每页都有）——
     private Button closeButton;
+
+    /** 每页的 widget，切换页签时统一显示/隐藏——避免"看不见但还能点"的幽灵按钮 */
+    private final List<AbstractWidget> tabStatusWidgets = new ArrayList<>();
+    private final List<AbstractWidget> tabPlayWidgets = new ArrayList<>();
+    private final List<AbstractWidget> tabAdvWidgets = new ArrayList<>();
 
     PanelScreen() {
         super(Component.literal("多身控制面板"));
     }
 
+    // ==================================================================
+    // 几何
+    // ==================================================================
+
     /** 卡片几何：{left, top, width, height}。按钮与卡片共用，改布局只改这一处。 */
     private int[] geometry() {
         MultibodyNetworking.StatePayload s = MultibodyClient.state();
         boolean active = s != null && s.active();
-        int bodyRows = active ? s.bodies().size() : 0;
-        // 标题(16) + 内容(空态 32 / 有会话 25 + 行数) + 调试附加行 + 底部按钮区
-        int contentH = active ? 25 + bodyRows * ROW_H : 32;
-        if (active && MultibodyClient.debugHudOn() && s.debug() != null) {
-            contentH += ROW_H * 2; // 启用前基值 + 理论 1/n
-        }
-        int ph = PAD + 16 + contentH + 8 + BTN_H * 3 + 12 + PAD;
-        int pw = Math.min(PANEL_W, Math.max(200, this.width - 40));
+        int bodyRows = active ? s.bodies().size() : 1;
+
+        int contentH = switch (tab) {
+            case TAB_STATUS -> 30 + bodyRows * ROW_H + 6;
+            case TAB_PLAY -> 6 * CONTROL_H + 12;
+            default -> 10 * CONTROL_H + 14;
+        };
+        int ph = PAD + 14 + 16 + 8 + contentH + 8 + BTN_H + 8 + PAD;
+        int pw = Math.min(PANEL_W, Math.max(240, this.width - 30));
         int left = (this.width - pw) / 2;
-        int top = Math.max(8, (this.height - ph) / 2);
+        int top = Math.max(6, (this.height - ph) / 2);
         return new int[]{left, top, pw, ph};
     }
 
-    /** 悬停提示：按钮文字必须短，解释放这儿——新手不会去翻文档 */
-    private static net.minecraft.client.gui.components.Tooltip tip(String text) {
-        return net.minecraft.client.gui.components.Tooltip.create(Component.literal(text));
+    private static Tooltip tip(String text) {
+        return Tooltip.create(Component.literal(text));
     }
+
+    private static void place(AbstractWidget w, int x, int y, int width, int height) {
+        if (w == null) {
+            return;
+        }
+        w.setX(x);
+        w.setY(y);
+        w.setWidth(width);
+        w.setHeight(height);
+    }
+
+    // ==================================================================
+    // 构建
+    // ==================================================================
 
     @Override
     protected void init() {
+        tabStatusWidgets.clear();
+        tabPlayWidgets.clear();
+        tabAdvWidgets.clear();
+
+        // ——— 页签 ———
+        String[] names = {"状态", "玩法", "高级"};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            tabButtons[i] = addRenderableWidget(Button.builder(Component.literal(names[i]),
+                    b -> switchTab(idx))
+                .tooltip(i == 2 ? tip("改完基本不动的开关、以及需要知道但很少改的信息。")
+                    : Tooltip.create(Component.empty()))
+                .build());
+        }
+
+        // ——— 状态页 ———
         enableButton = addRenderableWidget(Button.builder(Component.literal("开启…"),
                 b -> MultibodyClient.openEnablePicker())
             .tooltip(tip("把属性、饥饿、背包格数平均分给多具身体。\n分得越多每具越弱，但能同时出现在多个地方。"))
             .build());
-        switchButton = addRenderableWidget(Button.builder(Component.literal("下一具"),
+        switchButton = addRenderableWidget(Button.builder(Component.literal("切下一具"),
                 b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_SWITCH, 0))
             .tooltip(tip("立刻把控制权换到下一具身体。\n平时不用点——到时间会自动换，被打时也会自动换（救场开）。"))
             .build());
@@ -84,35 +167,224 @@ public final class PanelScreen extends Screen {
                 b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_DISABLE, 0))
             .tooltip(tip("把分身收回来，属性合并回你自己。\n物品、经验不会丢，背包格数会恢复。"))
             .build());
-        // 第二排：三个开关。开关本身不需要会话（无会话时改的是"下次 enable 的默认值"），
-        // 所以永远可点——只有调试 HUD 是纯客户端本地状态。
-        reviveButton = addRenderableWidget(Button.builder(Component.literal("死亡路线"),
-                b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_TOGGLE_REVIVE, 0))
-            .tooltip(tip("复活：阵亡的分身在轮转到它时，在自己的床/重生点满状态回归。\n"
-                + "阵亡：那一份永久消失，原地留下属性残渣（拾取可继承一半）。\n"
-                + "只影响之后的死亡；没有会话时改的是「下次开启」的默认值。"))
+        tabStatusWidgets.add(enableButton);
+        tabStatusWidgets.add(switchButton);
+        tabStatusWidgets.add(disableButton);
+
+        // ——— 玩法页 ———
+        intervalFixedButton = addRenderableWidget(Button.builder(Component.literal("固定"),
+                b -> setIntervalMode(false))
+            .tooltip(tip("每隔固定秒数换一次。"))
             .build());
-        pullButton = addRenderableWidget(Button.builder(Component.literal("受伤救场"),
-                b -> MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_TOGGLE_DAMAGE_PULL, 0))
-            .tooltip(tip("开：闲置分身挨打时，控制权立刻拽过去（等于帮你躲一下）。\n"
-                + "关：挨打不换视角，只在计时器到点时轮转。\n"
-                + "每具身体有 4 秒抑制窗口，防止被连续攻击时来回闪。"))
+        intervalRandomButton = addRenderableWidget(Button.builder(Component.literal("随机"),
+                b -> setIntervalMode(true))
+            .tooltip(tip("在最小值～最大值之间随机取一个间隔。\n更像「不知道什么时候会换」，也更难被怪卡节奏。"))
             .build());
+        intervalMinus = addRenderableWidget(Button.builder(Component.literal("−"),
+                b -> stepInterval(-1))
+            .tooltip(tip("减少切换间隔（按住 Shift 一次 5 秒）。"))
+            .build());
+        intervalPlus = addRenderableWidget(Button.builder(Component.literal("+"),
+                b -> stepInterval(1))
+            .tooltip(tip("增加切换间隔（按住 Shift 一次 5 秒）。"))
+            .build());
+        intervalMaxMinus = addRenderableWidget(Button.builder(Component.literal("−"),
+                b -> stepIntervalMax(-1))
+            .tooltip(tip("减少随机上限。仅「随机」模式下可调。"))
+            .build());
+        intervalMaxPlus = addRenderableWidget(Button.builder(Component.literal("+"),
+                b -> stepIntervalMax(1))
+            .tooltip(tip("增加随机上限。仅「随机」模式下可调。"))
+            .build());
+        orderTurnButton = addRenderableWidget(Button.builder(Component.literal("轮转"),
+                b -> setOrder(false))
+            .tooltip(tip("按固定顺序 m1 → m2 → m3 …轮换。"))
+            .build());
+        orderRandomButton = addRenderableWidget(Button.builder(Component.literal("随机"),
+                b -> setOrder(true))
+            .tooltip(tip("每次随机挑一具（不会连续挑同一具）。"))
+            .build());
+        reviveOnButton = addRenderableWidget(Button.builder(Component.literal("复活"),
+                b -> setRevive(true))
+            .tooltip(tip("阵亡的分身在轮转到它时，在自己的床/重生点满状态回归。"))
+            .build());
+        reviveOffButton = addRenderableWidget(Button.builder(Component.literal("阵亡"),
+                b -> setRevive(false))
+            .tooltip(tip("那一份永久消失，原地留下属性残渣（拾取可继承一半）。\n只影响之后的死亡。"))
+            .build());
+        pullOnButton = addRenderableWidget(Button.builder(Component.literal("开"),
+                b -> setDamagePull(true))
+            .tooltip(tip("闲置分身挨打时，控制权立刻拽过去（等于帮你躲一下）。"))
+            .build());
+        pullOffButton = addRenderableWidget(Button.builder(Component.literal("关"),
+                b -> setDamagePull(false))
+            .tooltip(tip("挨打不换视角，只在计时器到点时轮转。"))
+            .build());
+        suppressMinus = addRenderableWidget(Button.builder(Component.literal("−"),
+                b -> stepGlobalInt(MultibodyNetworking.ActionPayload.GI_PULL_SUPPRESS, -1))
+            .tooltip(tip("减少每具身体的救场冷却（防止被连打时来回闪）。"))
+            .build());
+        suppressPlus = addRenderableWidget(Button.builder(Component.literal("+"),
+                b -> stepGlobalInt(MultibodyNetworking.ActionPayload.GI_PULL_SUPPRESS, 1))
+            .tooltip(tip("增加每具身体的救场冷却。"))
+            .build());
+        warnMinus = addRenderableWidget(Button.builder(Component.literal("−"),
+                b -> stepGlobalInt(MultibodyNetworking.ActionPayload.GI_WARN_SECONDS, -1))
+            .tooltip(tip("缩短切换前的提示窗口（0 = 不提示）。"))
+            .build());
+        warnPlus = addRenderableWidget(Button.builder(Component.literal("+"),
+                b -> stepGlobalInt(MultibodyNetworking.ActionPayload.GI_WARN_SECONDS, 1))
+            .tooltip(tip("延长切换前的提示窗口（0 = 不提示）。"))
+            .build());
+        tabPlayWidgets.add(intervalFixedButton);
+        tabPlayWidgets.add(intervalRandomButton);
+        tabPlayWidgets.add(intervalMinus);
+        tabPlayWidgets.add(intervalPlus);
+        tabPlayWidgets.add(intervalMaxMinus);
+        tabPlayWidgets.add(intervalMaxPlus);
+        tabPlayWidgets.add(orderTurnButton);
+        tabPlayWidgets.add(orderRandomButton);
+        tabPlayWidgets.add(reviveOnButton);
+        tabPlayWidgets.add(reviveOffButton);
+        tabPlayWidgets.add(pullOnButton);
+        tabPlayWidgets.add(pullOffButton);
+        tabPlayWidgets.add(suppressMinus);
+        tabPlayWidgets.add(suppressPlus);
+        tabPlayWidgets.add(warnMinus);
+        tabPlayWidgets.add(warnPlus);
+
+        // ——— 高级页 ———
+        essenceMinus = addRenderableWidget(Button.builder(Component.literal("−"),
+                b -> stepGlobalInt(MultibodyNetworking.ActionPayload.GI_ESSENCE_DESPAWN, -30))
+            .tooltip(tip("缩短属性残渣在地上的存在时间（0 = 永不消失）。"))
+            .build());
+        essencePlus = addRenderableWidget(Button.builder(Component.literal("+"),
+                b -> stepGlobalInt(MultibodyNetworking.ActionPayload.GI_ESSENCE_DESPAWN, 30))
+            .tooltip(tip("延长属性残渣在地上的存在时间。"))
+            .build());
+        String[] boolNames = {"闲置也掉饥饿", "分身进 tab", "分身招幻翼", "睡觉跳过夜晚"};
+        String[] boolTips = {
+            "开：闲置分身照常消耗饥饿（会在世界里饿着）。\n关：它们始终保持满饥饿，不会饿死。",
+            "开：分身出现在玩家列表（正版皮肤需要它）。\n关：从列表摘除——代价是只剩默认皮肤。",
+            "开：分身不睡觉，失眠累积后会招来幻翼。\n关：定期清零失眠，世界更安静。",
+            "开：你上床睡满 1 秒直接天亮（分身从不睡觉，否则单人永远等不到早晨）。",
+        };
+        int[] boolIds = {
+            MultibodyNetworking.ActionPayload.GB_IDLE_HUNGER,
+            MultibodyNetworking.ActionPayload.GB_SHOW_IN_TAB,
+            MultibodyNetworking.ActionPayload.GB_WARN_PHANTOM,
+            MultibodyNetworking.ActionPayload.GB_SLEEP_SKIP_NIGHT,
+        };
+        for (int i = 0; i < 4; i++) {
+            final int id = boolIds[i];
+            advancedBools[i] = addRenderableWidget(Button.builder(Component.literal(boolNames[i]),
+                    b -> toggleGlobalBool(id))
+                .tooltip(tip(boolTips[i]))
+                .build());
+            tabAdvWidgets.add(advancedBools[i]);
+        }
         debugButton = addRenderableWidget(Button.builder(Component.literal("调试 HUD"),
                 b -> { MultibodyClient.toggleDebugHud(); onState(); })
             .tooltip(tip("左上角显示精确数据：每具身体的属性基值、饥饿上限、背包格数、\n"
                 + "启用前的原始值（均分的分母）、会话游标与倒计时。\n"
                 + "排查用，平时关着；也影响饥饿条旁那行精确读数。"))
             .build());
-        closeButton = addRenderableWidget(Button.builder(Component.literal("关闭面板"), b -> onClose())
+        resetButton = addRenderableWidget(Button.builder(Component.literal("属性重置为原版…"),
+                b -> MultibodyClient.confirmReset())
+            .tooltip(tip("把四项属性拨回原版默认，并清除分身残留数据。\n"
+                + "⚠ 需要先关闭会话；会弹二次确认。"))
+            .build());
+        tabAdvWidgets.add(essenceMinus);
+        tabAdvWidgets.add(essencePlus);
+        tabAdvWidgets.add(debugButton);
+        tabAdvWidgets.add(resetButton);
+
+        // ——— 底部 ———
+        closeButton = addRenderableWidget(Button.builder(Component.literal("关闭"), b -> onClose())
             .tooltip(tip("只是关掉这个界面，不影响多身会话。"))
             .build());
+
+        layoutWidgets();
+        switchTab(tab);
+    }
+
+    private void switchTab(int idx) {
+        this.tab = idx;
         layoutWidgets();
         onState();
     }
 
+    // ==================================================================
+    // 动作
+    // ==================================================================
+
+    private void setIntervalMode(boolean random) {
+        MultibodyNetworking.StatePayload s = MultibodyClient.state();
+        int min = s == null ? 15 : Math.max(1, s.intervalMinSec());
+        int max = s == null ? 30 : Math.max(min, s.intervalMaxSec());
+        MultibodyClient.sendCommand(random
+            ? "multibody interval random " + min + " " + Math.max(min + 1, max)
+            : "multibody interval fixed " + min);
+        MultibodyClient.request();
+    }
+
+    private void stepInterval(int dir) {
+        MultibodyNetworking.StatePayload s = MultibodyClient.state();
+        if (s == null) {
+            return;
+        }
+        int step = Math.max(1, (hasShiftDown() ? 5 : 1));
+        int base = s.global().randomOrder() ? s.intervalMinSec() : s.intervalMinSec();
+        int v = Math.clamp(base + dir * step, 1, 600);
+        MultibodyClient.sendCommand(s.global().randomOrder()
+            ? "multibody interval random " + v + " " + Math.max(v, s.intervalMaxSec())
+            : "multibody interval fixed " + v);
+        MultibodyClient.request();
+    }
+
+    private void stepIntervalMax(int dir) {
+        MultibodyNetworking.StatePayload s = MultibodyClient.state();
+        if (s == null) {
+            return;
+        }
+        int step = Math.max(1, (hasShiftDown() ? 5 : 1));
+        int max = Math.clamp(s.intervalMaxSec() + dir * step, s.intervalMinSec(), 600);
+        MultibodyClient.sendCommand("multibody interval random " + s.intervalMinSec() + " " + max);
+        MultibodyClient.request();
+    }
+
+    private static void setOrder(boolean random) {
+        MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_SET_ORDER, random ? 1 : 0);
+    }
+
+    private static void setRevive(boolean on) {
+        MultibodyClient.sendCommand("multibody revive " + (on ? "on" : "off"));
+        MultibodyClient.request();
+    }
+
+    private static void setDamagePull(boolean on) {
+        MultibodyClient.sendCommand("multibody damagepull " + (on ? "on" : "off"));
+        MultibodyClient.request();
+    }
+
+    private static void stepGlobalInt(int keyId, int delta) {
+        MultibodyClient.stepGlobalInt(keyId, delta);
+    }
+
+    private static void toggleGlobalBool(int keyId) {
+        MultibodyClient.sendAction(MultibodyNetworking.ActionPayload.ACTION_TOGGLE_GLOBAL_BOOL, keyId);
+    }
+
+    private static boolean hasShiftDown() {
+        return net.minecraft.client.Minecraft.getInstance().hasShiftDown();
+    }
+
+    // ==================================================================
+    // 排版
+    // ==================================================================
+
     /**
-     * 按当前几何摆好按钮。
+     * 按当前几何摆好 widget。
      * ⚠ 必须能被 {@link #onState()} 再调一次：{@code init()} 跑的时候状态快照往往还没到
      * （空态卡片矮），等状态到货卡片变高，按钮若停在旧位置就会飘到卡片外面。
      */
@@ -121,63 +393,177 @@ public final class PanelScreen extends Screen {
         int left = geo[0], top = geo[1], pw = geo[2], ph = geo[3];
         int inner = pw - PAD * 2;
         int gap = 4;
-        int bw = (inner - gap * 2) / 3;
-        int row1 = top + ph - PAD - BTN_H * 3 - 12;
-        int row2 = row1 + BTN_H + 6;
-        int row3 = row2 + BTN_H + 6;
 
-        place(enableButton, left + PAD, row1, bw);
-        place(switchButton, left + PAD + (bw + gap), row1, bw);
-        place(disableButton, left + PAD + (bw + gap) * 2, row1, bw);
-
-        place(reviveButton, left + PAD, row2, bw);
-        place(pullButton, left + PAD + (bw + gap), row2, bw);
-        place(debugButton, left + PAD + (bw + gap) * 2, row2, bw);
-
-        place(closeButton, left + PAD + (inner - 100) / 2, row3, 100);
-    }
-
-    private static void place(net.minecraft.client.gui.components.AbstractWidget w, int x, int y, int width) {
-        if (w == null) {
-            return;
+        // 页签
+        int tabW = (inner - gap * 2) / 3;
+        int tabY = top + PAD;
+        for (int i = 0; i < 3; i++) {
+            place(tabButtons[i], left + PAD + (tabW + gap) * i, tabY, tabW, STEP_H);
         }
-        w.setX(x);
-        w.setY(y);
-        w.setWidth(width);
-        w.setHeight(BTN_H);
+
+        int contentTop = tabY + STEP_H + 10;
+        int bottomY = top + ph - PAD - BTN_H;
+        place(closeButton, left + PAD + (inner - 84) / 2, bottomY, 84, BTN_H);
+
+        // ——— 状态页：三个等宽按钮 ———
+        int bw = (inner - gap * 2) / 3;
+        place(enableButton, left + PAD, bottomY - BTN_H - 6, bw, BTN_H);
+        place(switchButton, left + PAD + bw + gap, bottomY - BTN_H - 6, bw, BTN_H);
+        place(disableButton, left + PAD + (bw + gap) * 2, bottomY - BTN_H - 6, bw, BTN_H);
+
+        // ——— 玩法页：全宽行，每行一个控件组 ———
+        int y = contentTop;
+        int lblW = 62;
+        int segW = 40;
+        int stepW = 16;
+        int valW = 42;
+        int x0 = left + PAD + lblW;
+        // 1 周期模式
+        place(intervalFixedButton, x0, y, segW, STEP_H);
+        place(intervalRandomButton, x0 + segW + 3, y, segW, STEP_H);
+        y += CONTROL_H;
+        // 2 周期值
+        place(intervalMinus, x0, y, stepW, STEP_H);
+        place(intervalPlus, x0 + stepW + valW + 3, y, stepW, STEP_H);
+        // 随机上限的两个步进放在右边
+        int rx = x0 + stepW * 2 + valW + 26;
+        place(intervalMaxMinus, rx, y, stepW, STEP_H);
+        place(intervalMaxPlus, rx + stepW + valW + 3, y, stepW, STEP_H);
+        y += CONTROL_H;
+        // 3 顺序
+        place(orderTurnButton, x0, y, segW, STEP_H);
+        place(orderRandomButton, x0 + segW + 3, y, segW, STEP_H);
+        y += CONTROL_H;
+        // 4 死亡路线
+        place(reviveOnButton, x0, y, segW, STEP_H);
+        place(reviveOffButton, x0 + segW + 3, y, segW, STEP_H);
+        y += CONTROL_H;
+        // 5 救场
+        place(pullOnButton, x0, y, segW, STEP_H);
+        place(pullOffButton, x0 + segW + 3, y, segW, STEP_H);
+        y += CONTROL_H;
+        // 6 救场冷却 + 预警（两列）
+        place(suppressMinus, x0, y, stepW, STEP_H);
+        place(suppressPlus, x0 + stepW + valW + 3, y, stepW, STEP_H);
+        place(warnMinus, x0 + stepW * 2 + valW + 26, y, stepW, STEP_H);
+        place(warnPlus, x0 + stepW * 3 + valW * 2 + 29, y, stepW, STEP_H);
+
+        // ——— 高级页 ———
+        y = contentTop;
+        place(essenceMinus, left + PAD + lblW, y, stepW, STEP_H);
+        place(essencePlus, left + PAD + lblW + stepW + valW + 3, y, stepW, STEP_H);
+        y += CONTROL_H;
+        int boolW = 96;
+        for (int i = 0; i < 4; i++) {
+            place(advancedBools[i], left + PAD + lblW, y, boolW, STEP_H);
+            y += CONTROL_H;
+        }
+        place(debugButton, left + PAD + lblW, y, boolW, STEP_H);
+        y += CONTROL_H;
+        place(resetButton, left + PAD, y + 6, 132, STEP_H);
     }
 
-    /** 服务端推来新状态 / 面板刚打开：按有无会话切换按钮可用性与文案 */
+    /** 服务端推来新状态 / 面板刚打开 / 切页签：按状态刷新文案与可用性 */
     void onState() {
         MultibodyNetworking.StatePayload s = MultibodyClient.state();
         boolean active = s != null && s.active();
+
+        // 页签高亮
+        for (int i = 0; i < 3; i++) {
+            if (tabButtons[i] != null) {
+                tabButtons[i].setMessage(Component.literal(
+                    switch (i) {
+                        case TAB_STATUS -> "状态";
+                        case TAB_PLAY -> "玩法";
+                        default -> "高级";
+                    }));
+            }
+        }
+        applyTabVisibility();
+
+        if (s == null) {
+            return;
+        }
+
+        // 状态页
+        if (enableButton != null) {
+            enableButton.setMessage(Component.literal(active ? "改份数…" : "开启多身…"));
+        }
         if (switchButton != null) {
             switchButton.active = active && s.bodies().size() > 1;
         }
         if (disableButton != null) {
             disableButton.active = active;
         }
-        if (enableButton != null) {
-            enableButton.setMessage(Component.literal(active ? "改份数…" : "开启多身…"));
+
+        // 玩法页：分段按钮靠 active 表示"选中"，比文字前缀更省宽度
+        MultibodyNetworking.GlobalView g = s.global();
+        boolean randomMode = s.intervalMaxSec() > 0 && s.intervalMaxSec() != s.intervalMinSec();
+        markSelected(intervalFixedButton, !randomMode);
+        markSelected(intervalRandomButton, randomMode);
+        markSelected(orderTurnButton, !g.randomOrder());
+        markSelected(orderRandomButton, g.randomOrder());
+        markSelected(reviveOnButton, s.revive());
+        markSelected(reviveOffButton, !s.revive());
+        markSelected(pullOnButton, s.damagePull());
+        markSelected(pullOffButton, !s.damagePull());
+        if (intervalMaxMinus != null) {
+            boolean canRandom = active;
+            intervalMaxMinus.active = canRandom && randomMode;
+            intervalMaxPlus.active = canRandom && randomMode;
         }
-        // 开关按钮的文案就是当前值——面板上不用再找状态行。
-        // 无会话时服务端报的是**存档里的 per-player 选择**（下次 enable 生效），所以照样能显示。
-        if (reviveButton != null) {
-            reviveButton.setMessage(Component.literal(s == null ? "死亡：…"
-                : "死亡：" + (s.revive() ? "复活" : "阵亡")));
-        }
-        if (pullButton != null) {
-            pullButton.setMessage(Component.literal(s == null ? "救场：…"
-                : "救场：" + (s.damagePull() ? "开" : "关")));
+
+        // 高级页
+        if (advancedBools[0] != null) {
+            advancedBools[0].setMessage(Component.literal("闲置掉饥饿 " + onOff(g.idleHunger())));
+            advancedBools[1].setMessage(Component.literal("进 tab " + onOff(g.showInTab())));
+            advancedBools[2].setMessage(Component.literal("招幻翼 " + onOff(g.warnPhantom())));
+            advancedBools[3].setMessage(Component.literal("跳夜晚 " + onOff(g.sleepSkipNight())));
         }
         if (debugButton != null) {
-            debugButton.setMessage(Component.literal("调试HUD：" + (MultibodyClient.debugHudOn() ? "开" : "关")));
+            debugButton.setMessage(Component.literal("调试 HUD " + onOff(MultibodyClient.debugHudOn())));
         }
-        // 状态到货 / 份数变化 / 调试开关变化 → 卡片高度变了，按钮要跟着重新摆
+        if (resetButton != null) {
+            resetButton.active = !active;
+        }
+
         if (this.minecraft != null) {
             layoutWidgets();
         }
     }
+
+    private void applyTabVisibility() {
+        for (AbstractWidget w : tabStatusWidgets) {
+            w.visible = tab == TAB_STATUS;
+        }
+        for (AbstractWidget w : tabPlayWidgets) {
+            w.visible = tab == TAB_PLAY;
+        }
+        for (AbstractWidget w : tabAdvWidgets) {
+            w.visible = tab == TAB_ADV;
+        }
+    }
+
+    /** 选中态只改颜色语义——不影响点击（点已选中的仍是幂等写回） */
+    private static void markSelected(Button b, boolean selected) {
+        if (b == null) {
+            return;
+        }
+        b.setMessage(Component.literal(
+            (selected ? "● " : "") + stripMark(b.getMessage().getString())));
+    }
+
+    private static String stripMark(String s) {
+        return s.startsWith("● ") ? s.substring(2) : s;
+    }
+
+    private static String onOff(boolean v) {
+        return v ? "开" : "关";
+    }
+
+    // ==================================================================
+    // 绘制
+    // ==================================================================
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
@@ -189,72 +575,192 @@ public final class PanelScreen extends Screen {
         g.fill(left, top, left + pw, top + ph, COLOR_BG);
         g.outline(left, top, pw, ph, COLOR_BORDER);
 
-        int y = top + PAD + 2;
-        g.centeredText(this.font, Component.literal("多身控制面板"), cx, y, COLOR_TITLE);
-        y += 16;
+        // 页签底色：选中的那条画亮一档（原版按钮本身没有"选中"样式）
+        int inner = pw - PAD * 2;
+        int gap = 4;
+        int tabW = (inner - gap * 2) / 3;
+        int tabY = top + PAD;
+        g.fill(left + PAD + (tabW + gap) * tab, tabY + STEP_H - 2,
+            left + PAD + (tabW + gap) * tab + tabW, tabY + STEP_H, COLOR_GOOD);
 
-        MultibodyNetworking.StatePayload s = MultibodyClient.state();
-        if (s == null) {
-            g.centeredText(this.font, Component.literal("正在读取状态…"), cx, y, COLOR_DIM);
-            super.extractRenderState(g, mouseX, mouseY, partialTick);
-            return;
-        }
-        if (!s.active()) {
-            g.centeredText(this.font, Component.literal("当前没有启用中的多身会话"), cx, y, COLOR_WARN);
-            y += 13;
-            g.centeredText(this.font, Component.literal("点下面的「开启多身…」开始"), cx, y, COLOR_DIM);
-            super.extractRenderState(g, mouseX, mouseY, partialTick);
-            return;
-        }
-
-        g.text(this.font, String.format("%d 具身体 · %s · 救场%s · 顺序%s",
-                s.bodies().size(), s.revive() ? "复活" : "阵亡",
-                s.damagePull() ? "开" : "关", s.randomOrder() ? "随机" : "轮转"),
-            left + PAD, y, COLOR_TEXT);
-        y += 11;
-        g.text(this.font, String.format("周期 %s · %d 秒后切换",
-                s.interval(), s.secondsUntilSwitch()),
-            left + PAD, y, COLOR_DIM);
-        y += 14;
-
-        int nameW = 88;
-        int barW = 72;
-        int numX = left + PAD + nameW + barW + 10;
-        for (MultibodyNetworking.BodyView v : s.bodies()) {
-            String name = trim(v.slot() == 0 ? v.name() + "(你)" : v.name(), nameW);
-            int color = v.reviving() ? COLOR_DIM : COLOR_TEXT;
-            g.text(this.font, name, left + PAD, y, color);
-            if (v.reviving()) {
-                g.text(this.font, "待复活", left + PAD + nameW, y, COLOR_DIM);
-            } else {
-                drawBar(g, left + PAD + nameW, y - 1, barW, 7,
-                    v.health() / Math.max(1f, v.maxHealth()), COLOR_HEALTH);
-                g.text(this.font, String.format("%.0f/%.0f  饥饿 %d/%d",
-                        v.health(), v.maxHealth(), v.food(), v.foodCap()),
-                    Math.min(numX, left + pw - PAD - 96), y, COLOR_DIM);
-            }
-            y += ROW_H;
-        }
-
-        // 调试模式：把均分前后的关键数字摊在面板上（不开调试 HUD 时不占地方）
-        MultibodyNetworking.SessionDebug d = s.debug();
-        if (MultibodyClient.debugHudOn() && d != null) {
-            int n = Math.max(1, s.bodies().size());
-            g.text(this.font, String.format("启用前 生命%.2f 速度%.4f 方块%.2f 实体%.2f",
-                    d.preMaxHealth(), d.preSpeed(), d.preBlockReach(), d.preEntityReach()),
-                left + PAD, y, COLOR_DIM);
-            y += ROW_H;
-            g.text(this.font, String.format("理论 1/%d 生命%.3f 速度%.5f 方块%.3f 实体%.3f",
-                    n, d.preMaxHealth() / n, d.preSpeed() / n,
-                    d.preBlockReach() / n, d.preEntityReach() / n),
-                left + PAD, y, COLOR_DIM);
-            y += ROW_H;
+        int contentTop = tabY + STEP_H + 10;
+        switch (tab) {
+            case TAB_STATUS -> drawStatus(g, left, pw, contentTop, cx);
+            case TAB_PLAY -> drawPlay(g, left, pw, contentTop);
+            default -> drawAdvanced(g, left, pw, top, ph, contentTop);
         }
 
         super.extractRenderState(g, mouseX, mouseY, partialTick);
     }
 
-    /** 名字超出可用宽度就截断加省略号 */
+    private void drawStatus(GuiGraphicsExtractor g, int left, int pw, int y, int cx) {
+        MultibodyNetworking.StatePayload s = MultibodyClient.state();
+        if (s == null) {
+            g.centeredText(this.font, Component.literal("正在读取状态…"), cx, y, COLOR_DIM);
+            return;
+        }
+        if (!s.active()) {
+            g.centeredText(this.font, Component.literal("当前没有启用中的多身会话"), cx, y, COLOR_WARN);
+            g.centeredText(this.font, Component.literal("点下面的「开启多身…」开始"), cx, y + 13, COLOR_DIM);
+            return;
+        }
+
+        // 概览行
+        g.text(this.font, s.bodies().size() + " 具 · " + (s.revive() ? "复活" : "阵亡")
+                + " · 救场" + onOff(s.damagePull()),
+            left + PAD, y, COLOR_TEXT);
+        // 倒计时进度条（比纯文字更容易一眼看出还剩多久）
+        int barY = y + 11;
+        int barW = pw - PAD * 2;
+        int total = Math.max(1, s.intervalMaxSec() > 0 ? Math.max(s.intervalMinSec(), s.intervalMaxSec())
+            : Math.max(1, s.secondsUntilSwitch()));
+        float ratio = Math.clamp((float) s.secondsUntilSwitch() / total, 0f, 1f);
+        String intervalLabel = s.intervalMaxSec() > s.intervalMinSec()
+            ? s.intervalMinSec() + "~" + s.intervalMaxSec() + " 秒"
+            : s.intervalMinSec() + " 秒/次";
+        g.text(this.font, intervalLabel, left + PAD, barY, COLOR_DIM);
+        int barX = left + PAD + 64;
+        int barRight = left + pw - PAD - 34;
+        if (barRight > barX) {
+            g.fill(barX, barY + 1, barRight, barY + 6, COLOR_BAR_BG);
+            int filled = Math.round((barRight - barX) * ratio);
+            if (filled > 0) {
+                g.fill(barX, barY + 1, barX + filled, barY + 6, COLOR_GOOD);
+            }
+        }
+        g.text(this.font, s.secondsUntilSwitch() + "s",
+            left + pw - PAD - 28, barY, COLOR_DIM);
+
+        // 身体列表
+        int rowY = y + 26;
+        int markerW = 9;
+        int nameW = 34;
+        int barWid = 56;
+        int hpX = left + PAD + markerW + nameW + barWid + 6;
+        int foodX = hpX + 44;
+        int capX = left + pw - PAD;
+        for (MultibodyNetworking.BodyView v : s.bodies()) {
+            boolean self = v.slot() == 0;
+            if (self) {
+                g.text(this.font, "▶", left + PAD, rowY, COLOR_GOOD);
+            }
+            String name = self ? "你" : "m" + v.slot();
+            g.text(this.font, name, left + PAD + markerW, rowY,
+                v.reviving() ? COLOR_DIM : (self ? COLOR_GOOD : COLOR_TEXT));
+            if (v.reviving()) {
+                g.text(this.font, "待复活 · 轮到时回归",
+                    left + PAD + markerW + nameW, rowY, COLOR_DIM);
+            } else {
+                int bx = left + PAD + markerW + nameW;
+                drawBar(g, bx, rowY + 1, barWid, 6,
+                    v.health() / Math.max(1f, v.maxHealth()), COLOR_HEALTH);
+                // ⚠ 血量用整数格式：%.0f 吃 int 会抛在渲染线程把游戏炸掉（1.8.5 的教训）
+                g.text(this.font, Math.round(v.health()) + "/" + Math.round(v.maxHealth()), hpX, rowY, COLOR_DIM);
+                g.text(this.font, "饿" + v.food() + "/" + v.foodCap(), foodX, rowY, COLOR_DIM);
+                String cap = "包" + Math.round(v.capacity()) + "格";
+                g.text(this.font, cap, capX - this.font.width(cap), rowY, COLOR_DIM);
+            }
+            rowY += ROW_H;
+        }
+    }
+
+    private void drawPlay(GuiGraphicsExtractor g, int left, int pw, int y) {
+        MultibodyNetworking.StatePayload s = MultibodyClient.state();
+        if (s == null) {
+            return;
+        }
+        MultibodyNetworking.GlobalView gv = s.global();
+        boolean random = s.intervalMaxSec() > s.intervalMinSec();
+        int x = left + PAD;
+        // 每行左侧标签，右侧宽度刚好留到卡片内边界
+        label(g, "切换周期", x, y + CONTROL_H * 0);
+        label(g, random ? "  范围" : "  间隔", x, y + CONTROL_H * 1);
+        label(g, "切换顺序", x, y + CONTROL_H * 2);
+        label(g, "死亡路线", x, y + CONTROL_H * 3);
+        label(g, "受伤救场", x, y + CONTROL_H * 4);
+        label(g, "冷却", x, y + CONTROL_H * 5 - 2);
+
+        // 数值文本（按钮之间的空隙）
+        int lblW = 62;
+        int x0 = left + PAD + lblW;
+        int stepW = 16, valW = 42;
+        g.centeredText(this.font, Component.literal(s.intervalMinSec() + " 秒"),
+            x0 + stepW + valW / 2 + 1, y + CONTROL_H + 4, COLOR_TEXT);
+        int rx = x0 + stepW * 2 + valW + 26;
+        if (random) {
+            g.centeredText(this.font, Component.literal("~"),
+                (x0 + stepW + valW + rx) / 2, y + CONTROL_H + 4, COLOR_DIM);
+            g.centeredText(this.font, Component.literal(s.intervalMaxSec() + " 秒"),
+                rx + stepW + valW / 2 + 1, y + CONTROL_H + 4, COLOR_TEXT);
+        } else {
+            g.centeredText(this.font, Component.literal("（固定）"),
+                rx + stepW + valW / 2, y + CONTROL_H + 4, COLOR_DIM);
+        }
+        // 冷却 + 预警的数值
+        g.centeredText(this.font, Component.literal(gv.damagePullSuppressSec() + " 秒"),
+            x0 + stepW + valW / 2 + 1, y + CONTROL_H * 5 + 4, COLOR_TEXT);
+        int wx = x0 + stepW * 2 + valW + 26;
+        g.text(this.font, "预警", wx + stepW + valW + 12, y + CONTROL_H * 5 + 2, COLOR_DIM);
+        g.centeredText(this.font, Component.literal(gv.warnSeconds() + " 秒"),
+            wx + stepW * 2 + valW + 22, y + CONTROL_H * 5 + 4, COLOR_TEXT);
+
+        // 作用域徽章：右下角统一说明，避免每个控件旁边都堆一个框
+        scopeBadge(g, "周期 / 死亡路线 = 存档；顺序 / 冷却 / 预警 = 全局",
+            left + PAD, y + CONTROL_H * 6 - 4, LEFT_BOTTOM);
+    }
+
+    private void drawAdvanced(GuiGraphicsExtractor g, int left, int pw, int top, int ph, int y) {
+        MultibodyNetworking.StatePayload s = MultibodyClient.state();
+        if (s == null) {
+            return;
+        }
+        MultibodyNetworking.GlobalView gv = s.global();
+        int x = left + PAD;
+        label(g, "残渣存在", x, y);
+        int lblW = 62;
+        int x0 = left + PAD + lblW;
+        int stepW = 16, valW = 42;
+        g.centeredText(this.font, Component.literal(
+                gv.essenceDespawnSec() == 0 ? "永不消失" : gv.essenceDespawnSec() + " 秒"),
+            x0 + stepW + valW / 2 + 1, y + 4, COLOR_TEXT);
+
+        // 属性池 / 保底（只读，指向 config）
+        int infoY = y + CONTROL_H * 6 - 2;
+        MultibodyNetworking.SessionConfig sc = s.sessionConfig();
+        if (sc == null) {
+            g.text(this.font, "属性池：无会话（按 config 下次生效）", x, infoY, COLOR_DIM);
+            g.text(this.font, "保底：无会话", x, infoY + 11, COLOR_DIM);
+        } else {
+            String attrs = sc.splitAttrs().isEmpty() ? "无" : String.join(", ", sc.splitAttrs());
+            g.text(this.font, "属性池：" + trim(attrs, pw - PAD * 2 - 40), x, infoY, COLOR_DIM);
+            g.text(this.font, String.format("保底：血%.1f 速%.3f 块%.1f 实%.1f",
+                    sc.floorMaxHealth(), sc.floorSpeed(), sc.floorBlockReach(), sc.floorEntityReach()),
+                x, infoY + 11, COLOR_DIM);
+        }
+        scopeBadge(g, "以上「属性池 / 保底」是会话值，改 config 只影响下次开启",
+            x, infoY + 24, LEFT_BOTTOM);
+    }
+
+    private static final int LEFT_BOTTOM = 0;
+
+    private void label(GuiGraphicsExtractor g, String text, int x, int y) {
+        g.text(this.font, text, x, y + 4, COLOR_DIM);
+    }
+
+    /** 作用域说明：一行小字，比每个控件旁边挂个框省地方，也更不容易看漏 */
+    private void scopeBadge(GuiGraphicsExtractor g, String text, int x, int y, int align) {
+        g.text(this.font, trim(text, 300), x, y, 0xFF6A6A76);
+    }
+
+    private void drawBar(GuiGraphicsExtractor g, int x, int y, int w, int h, float ratio, int color) {
+        g.fill(x, y, x + w, y + h, COLOR_BAR_BG);
+        int filled = Math.round(w * Math.clamp(ratio, 0f, 1f));
+        if (filled > 0) {
+            g.fill(x, y, x + filled, y + h, color);
+        }
+    }
+
+    /** 文本超出可用宽度就截断加省略号 */
     private String trim(String text, int maxWidth) {
         if (this.font.width(text) <= maxWidth) {
             return text;
@@ -264,15 +770,6 @@ public final class PanelScreen extends Screen {
             cut = cut.substring(0, cut.length() - 1);
         }
         return cut + "…";
-    }
-
-    /** 小血条：底 + 填充 */
-    private void drawBar(GuiGraphicsExtractor g, int x, int y, int w, int h, float ratio, int color) {
-        g.fill(x, y, x + w, y + h, COLOR_BAR_BG);
-        int filled = Math.round(w * Math.max(0f, Math.min(1f, ratio)));
-        if (filled > 0) {
-            g.fill(x, y, x + filled, y + h, color);
-        }
     }
 
     @Override

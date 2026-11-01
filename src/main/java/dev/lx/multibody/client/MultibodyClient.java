@@ -157,6 +157,37 @@ public final class MultibodyClient implements ClientModInitializer {
         }
     }
 
+    /**
+     * 执行一条客户端命令。
+     * 面板里凡是**已有命令**的旋钮都走这里，而不是另开一套网络动作——
+     * 命令是语义唯一出处，面板只是它的按钮（1.9.0 之前就是这么定的，别推翻）。
+     */
+    static void sendCommand(String command) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.player.connection == null) {
+            return;
+        }
+        mc.player.connection.sendCommand(command);
+    }
+
+    /**
+     * 步进一个全局整型键。
+     * ⚠ delta 编进 arg 的高位（0..255 无符号），不走字符串——协议里只有 int arg 这一条通道。
+     */
+    static void stepGlobalInt(int keyId, int delta) {
+        int encoded = (keyId & 0xFF) | (((delta + 128) & 0xFF) << 8);
+        sendAction(MultibodyNetworking.ActionPayload.ACTION_STEP_GLOBAL_INT, encoded);
+    }
+
+    /** 「属性重置为原版」的二次确认——放在面板里做，不跳新屏 */
+    static void confirmReset() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return;
+        }
+        mc.gui.setScreen(new ConfirmResetScreen());
+    }
+
     static MultibodyNetworking.StatePayload state() {
         return state;
     }

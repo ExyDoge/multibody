@@ -243,4 +243,84 @@ public final class MultibodyConfig {
     public double floorSpeed() { return floorSpeed; }
     public double floorBlockReach() { return floorBlockReach; }
     public double floorEntityReach() { return floorEntityReach; }
+
+    // ------------------------------------------------------------------
+    // 就地修改 + 落盘（1.9.0 面板「玩法 / 高级」页用）
+    //
+    // 为什么放这里而不是散在命令里：这些键是**全局**的（写 config/multibody.json），
+    // 面板按钮与命令必须走同一条写入路径，否则「面板改了但命令读的是旧值」这类漂移迟早出现。
+    // 每个 setter 都 clamp 到与解析时同一区间——越界值不许经由 UI 进文件。
+    // ------------------------------------------------------------------
+
+    /** 改一个整型键：按 {@link #LOAD_RANGES} 的区间 clamp，写入内存并落盘。返回实际生效值 */
+    public int setInt(String key, int value) {
+        int[] range = LOAD_RANGES.get(key);
+        int v = range == null ? value : Math.clamp(value, range[0], range[1]);
+        switch (key) {
+            case "default_interval" -> defaultIntervalSec = v;
+            case "warn_seconds" -> warnSeconds = v;
+            case "damage_pull_suppress_sec" -> damagePullSuppressSec = v;
+            case "essence_despawn_sec" -> essenceDespawnSec = v;
+            default -> {
+                Multibody.LOGGER.warn("[multibody] config: unknown int key {}", key);
+                return v;
+            }
+        }
+        persist();
+        return v;
+    }
+
+    /** 改一个布尔键：写入内存并落盘。返回实际生效值 */
+    public boolean setBool(String key, boolean value) {
+        switch (key) {
+            case "damage_pull" -> damagePull = value;
+            case "revive_default" -> reviveDefault = value;
+            case "random_order" -> randomOrder = value;
+            case "idle_hunger" -> idleHunger = value;
+            case "show_in_tab" -> showInTab = value;
+            case "warn_phantom" -> warnPhantom = value;
+            case "sleep_skip_night" -> sleepSkipNight = value;
+            default -> {
+                Multibody.LOGGER.warn("[multibody] config: unknown bool key {}", key);
+                return value;
+            }
+        }
+        persist();
+        return value;
+    }
+
+    /** 整型键的合法区间（解析与写入共用同一张表，**不许两边各写一份**） */
+    private static final java.util.Map<String, int[]> LOAD_RANGES = java.util.Map.of(
+        "default_interval", new int[]{1, 600},
+        "warn_seconds", new int[]{0, 60},
+        "damage_pull_suppress_sec", new int[]{0, 60},
+        "essence_despawn_sec", new int[]{0, 3600});
+
+    /** 把当前内存值写回文件（保留用户手写的未知顶层键） */
+    private void persist() {
+        Path file = FabricLoader.getInstance().getConfigDir().resolve("multibody.json");
+        try {
+            JsonObject merged = snapshot();
+            JsonObject user = null;
+            try {
+                if (Files.exists(file)) {
+                    user = GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), JsonObject.class);
+                }
+            } catch (Exception ignored) {
+                // 文件坏了：直接用内存值覆盖，至少不会把设置丢在内存里
+            }
+            if (user != null) {
+                for (String k : user.keySet()) {
+                    if (!merged.has(k)) {
+                        merged.add(k, user.get(k));
+                    }
+                }
+            }
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, PERSIST.toJson(merged), StandardCharsets.UTF_8);
+            Multibody.LOGGER.info("[multibody] config saved by UI: {}", file.getFileName());
+        } catch (Exception ex) {
+            Multibody.LOGGER.warn("[multibody] config write failed", ex);
+        }
+    }
 }

@@ -83,6 +83,33 @@ public final class MultibodyNetworking {
     }
 
     /**
+     * 全局旋钮（`config/multibody.json`）的当前值，面板「玩法 / 高级」页要用。
+     *
+     * <p>为什么不放在 {@link SessionConfig} 里：这些键**没有会话也能改**，而且改的是"所有世界通用"，
+     * 与会话生命周期无关。两者混在一条通道里会让"没会话时面板显示什么"变得含糊。
+     */
+    public record GlobalView(boolean randomOrder, int warnSeconds, int damagePullSuppressSec,
+                             int essenceDespawnSec, boolean idleHunger, boolean showInTab,
+                             boolean warnPhantom, boolean sleepSkipNight) {
+        static void write(FriendlyByteBuf buf, GlobalView g) {
+            buf.writeBoolean(g.randomOrder);
+            buf.writeVarInt(g.warnSeconds);
+            buf.writeVarInt(g.damagePullSuppressSec);
+            buf.writeVarInt(g.essenceDespawnSec);
+            buf.writeBoolean(g.idleHunger);
+            buf.writeBoolean(g.showInTab);
+            buf.writeBoolean(g.warnPhantom);
+            buf.writeBoolean(g.sleepSkipNight);
+        }
+
+        static GlobalView read(FriendlyByteBuf buf) {
+            return new GlobalView(buf.readBoolean(), buf.readVarInt(), buf.readVarInt(),
+                buf.readVarInt(), buf.readBoolean(), buf.readBoolean(),
+                buf.readBoolean(), buf.readBoolean());
+        }
+    }
+
+    /**
      * 会话自己的配置快照（1.8.13）：面板「高级」页显示的是**这个会话真正在用的**值，
      * 不是 config 文件里的值。null = 没有会话。
      */
@@ -111,9 +138,10 @@ public final class MultibodyNetworking {
     }
 
     /** 服务端 → 客户端：一次完整状态快照 */
-    public record StatePayload(boolean active, boolean revive, boolean damagePull, boolean randomOrder,
-                               String interval, int secondsUntilSwitch, SessionDebug debug,
-                               SessionConfig sessionConfig, List<BodyView> bodies)
+    public record StatePayload(boolean active, boolean revive, boolean damagePull,
+                               String interval, int intervalMinSec, int intervalMaxSec,
+                               int secondsUntilSwitch, SessionDebug debug,
+                               SessionConfig sessionConfig, GlobalView global, List<BodyView> bodies)
         implements CustomPacketPayload {
 
         // ⚠ 不能用 CustomPacketPayload.createType("multibody:state")：那个方法把字符串当 **path**，
@@ -129,8 +157,9 @@ public final class MultibodyNetworking {
             buf.writeBoolean(active);
             buf.writeBoolean(revive);
             buf.writeBoolean(damagePull);
-            buf.writeBoolean(randomOrder);
             buf.writeUtf(interval, 64);
+            buf.writeVarInt(intervalMinSec);
+            buf.writeVarInt(intervalMaxSec);
             buf.writeVarInt(secondsUntilSwitch);
             buf.writeBoolean(debug != null);
             if (debug != null) {
@@ -140,6 +169,7 @@ public final class MultibodyNetworking {
             if (sessionConfig != null) {
                 SessionConfig.write(buf, sessionConfig);
             }
+            GlobalView.write(buf, global);
             buf.writeVarInt(bodies.size());
             for (BodyView v : bodies) {
                 BodyView.write(buf, v);
@@ -150,18 +180,20 @@ public final class MultibodyNetworking {
             boolean active = buf.readBoolean();
             boolean revive = buf.readBoolean();
             boolean damagePull = buf.readBoolean();
-            boolean randomOrder = buf.readBoolean();
             String interval = buf.readUtf(64);
+            int intervalMin = buf.readVarInt();
+            int intervalMax = buf.readVarInt();
             int seconds = buf.readVarInt();
             SessionDebug debug = buf.readBoolean() ? SessionDebug.read(buf) : null;
             SessionConfig sessionConfig = buf.readBoolean() ? SessionConfig.read(buf) : null;
+            GlobalView global = GlobalView.read(buf);
             int n = buf.readVarInt();
             List<BodyView> bodies = new ArrayList<>(Math.min(n, 64));
             for (int i = 0; i < n && i < 64; i++) {
                 bodies.add(BodyView.read(buf));
             }
-            return new StatePayload(active, revive, damagePull, randomOrder, interval, seconds,
-                debug, sessionConfig, bodies);
+            return new StatePayload(active, revive, damagePull, interval, intervalMin, intervalMax,
+                seconds, debug, sessionConfig, global, bodies);
         }
 
         @Override
@@ -184,6 +216,53 @@ public final class MultibodyNetworking {
         public static final int ACTION_TOGGLE_REVIVE = 4;
         /** 翻转受伤救场 */
         public static final int ACTION_TOGGLE_DAMAGE_PULL = 5;
+        /** 设切换周期（秒）：arg = 秒；min 由服务端的 mode 语义决定 */
+        public static final int ACTION_SET_INTERVAL = 6;
+        /** 设切换顺序：arg = 1 随机 / 0 轮转 */
+        public static final int ACTION_SET_ORDER = 7;
+        /** 设一个**全局整型键**：arg 低 16 位存步进方向（0 = 读，非 0 = 改），统一走 SET_GLOBAL_INT */
+        public static final int ACTION_STEP_GLOBAL_INT = 8;
+        /** 设一个**全局布尔键**：arg = 键 id，值取反 */
+        public static final int ACTION_TOGGLE_GLOBAL_BOOL = 9;
+
+        /** 可经 {@link #ACTION_STEP_GLOBAL_INT} 调整的整型键（id 与 {@link GlobalView} 字段一一对应） */
+        public static final int GI_WARN_SECONDS = 0;
+        public static final int GI_PULL_SUPPRESS = 1;
+        public static final int GI_ESSENCE_DESPAWN = 2;
+
+        /** 可经 {@link #ACTION_TOGGLE_GLOBAL_BOOL} 翻转的布尔键 */
+        public static final int GB_RANDOM_ORDER = 0;
+        public static final int GB_IDLE_HUNGER = 1;
+        public static final int GB_SHOW_IN_TAB = 2;
+        public static final int GB_WARN_PHANTOM = 3;
+        public static final int GB_SLEEP_SKIP_NIGHT = 4;
+
+        /** 整型键 id → config 键名（**唯一出处**，服务端写入与客户端展示都查这里） */
+        public static String globalIntKey(int id) {
+            return switch (id) {
+                case GI_WARN_SECONDS -> "warn_seconds";
+                case GI_PULL_SUPPRESS -> "damage_pull_suppress_sec";
+                case GI_ESSENCE_DESPAWN -> "essence_despawn_sec";
+                default -> null;
+            };
+        }
+
+        /** 布尔键 id → config 键名 */
+        public static String globalBoolKey(int id) {
+            return switch (id) {
+                case GB_RANDOM_ORDER -> "random_order";
+                case GB_IDLE_HUNGER -> "idle_hunger";
+                case GB_SHOW_IN_TAB -> "show_in_tab";
+                case GB_WARN_PHANTOM -> "warn_phantom";
+                case GB_SLEEP_SKIP_NIGHT -> "sleep_skip_night";
+                default -> null;
+            };
+        }
+
+        /** 整型键的步进量（秒）：预警 1、救场冷却 1、残渣 30 */
+        public static int globalIntStep(int id) {
+            return id == GI_ESSENCE_DESPAWN ? 30 : 1;
+        }
 
         public static final CustomPacketPayload.Type<ActionPayload> TYPE = new CustomPacketPayload.Type<>(
             Identifier.fromNamespaceAndPath("multibody", "action"));

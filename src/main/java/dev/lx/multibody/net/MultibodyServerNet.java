@@ -66,6 +66,35 @@ public final class MultibodyServerNet {
                     server.getCommands().performPrefixedCommand(player.createCommandSourceStack(),
                         "multibody damagepull " + (next ? "on" : "off"));
                 }
+                // 「玩法」页的周期：直接走命令，保证与 /multibody interval 完全同一语义
+                // （有会话 = 立即生效并落盘；无会话 = 只落盘）
+                case MultibodyNetworking.ActionPayload.ACTION_SET_INTERVAL -> server.getCommands()
+                    .performPrefixedCommand(player.createCommandSourceStack(),
+                        "multibody interval fixed " + payload.arg());
+                // 切换顺序是**全局**键（config），不是会话级——它决定"下次换身挑哪一具"的算法
+                case MultibodyNetworking.ActionPayload.ACTION_SET_ORDER -> {
+                    var cfg = dev.lx.multibody.MultibodyConfig.get();
+                    cfg.setBool("random_order", payload.arg() == 1);
+                    Multibody.LOGGER.info("[multibody] panel: random_order={}", cfg.randomOrder());
+                }
+                // 「高级」页的全局整型键：arg = keyId | (delta << 8)
+                case MultibodyNetworking.ActionPayload.ACTION_STEP_GLOBAL_INT -> {
+                    int keyId = payload.arg() & 0xFF;
+                    int delta = (payload.arg() >> 8) - 128; // 编码成 0..255 的无符号位
+                    String key = MultibodyNetworking.ActionPayload.globalIntKey(keyId);
+                    if (key != null && delta != 0) {
+                        var cfg = dev.lx.multibody.MultibodyConfig.get();
+                        cfg.setInt(key, currentGlobalInt(cfg, keyId) + delta);
+                    }
+                }
+                // 「高级」页的全局布尔键：arg = keyId
+                case MultibodyNetworking.ActionPayload.ACTION_TOGGLE_GLOBAL_BOOL -> {
+                    String key = MultibodyNetworking.ActionPayload.globalBoolKey(payload.arg());
+                    if (key != null) {
+                        var cfg = dev.lx.multibody.MultibodyConfig.get();
+                        cfg.setBool(key, !currentGlobalBool(cfg, payload.arg()));
+                    }
+                }
                 default -> { /* REFRESH 与未知动作：只回推状态 */ }
             }
         } catch (Throwable t) {
@@ -75,6 +104,26 @@ public final class MultibodyServerNet {
         // 快照里除了这两个布尔没别的变化，内容去重会把整包吞掉（1.8.0 实测：按钮文字不动）。
         LAST.remove(player.getUUID());
         push(player);
+    }
+
+    private static int currentGlobalInt(dev.lx.multibody.MultibodyConfig cfg, int keyId) {
+        return switch (keyId) {
+            case MultibodyNetworking.ActionPayload.GI_WARN_SECONDS -> cfg.warnSeconds();
+            case MultibodyNetworking.ActionPayload.GI_PULL_SUPPRESS -> cfg.damagePullSuppressSec();
+            case MultibodyNetworking.ActionPayload.GI_ESSENCE_DESPAWN -> cfg.essenceDespawnSec();
+            default -> 0;
+        };
+    }
+
+    private static boolean currentGlobalBool(dev.lx.multibody.MultibodyConfig cfg, int keyId) {
+        return switch (keyId) {
+            case MultibodyNetworking.ActionPayload.GB_RANDOM_ORDER -> cfg.randomOrder();
+            case MultibodyNetworking.ActionPayload.GB_IDLE_HUNGER -> cfg.idleHunger();
+            case MultibodyNetworking.ActionPayload.GB_SHOW_IN_TAB -> cfg.showInTab();
+            case MultibodyNetworking.ActionPayload.GB_WARN_PHANTOM -> cfg.warnPhantom();
+            case MultibodyNetworking.ActionPayload.GB_SLEEP_SKIP_NIGHT -> cfg.sleepSkipNight();
+            default -> false;
+        };
     }
 
     /** 当前生效的死亡路线（有会话读会话，无会话读存档/默认值） */
@@ -126,6 +175,10 @@ public final class MultibodyServerNet {
     private static MultibodyNetworking.StatePayload build(ServerPlayer player) {
         var cfg = dev.lx.multibody.MultibodyConfig.get();
         MultibodySession session = MultibodySessions.get(player.getUUID());
+        MultibodyNetworking.GlobalView global = new MultibodyNetworking.GlobalView(
+            cfg.randomOrder(), cfg.warnSeconds(), cfg.damagePullSuppressSec(),
+            cfg.essenceDespawnSec(), cfg.idleHunger(), cfg.showInTab(),
+            cfg.warnPhantom(), cfg.sleepSkipNight());
         if (session == null) {
             // ⚠ 没有会话时**不能**报 config 默认值：面板上的「死亡路线 / 救场」开关在无会话时
             // 改的是**存档里的 per-player 选择**（下次 enable 才生效）。若这里报 cfg 默认值，
@@ -138,8 +191,13 @@ public final class MultibodyServerNet {
             boolean pull = srv == null ? cfg.damagePull()
                 : dev.lx.multibody.session.MultibodySettings.loadDamagePullOrDefault(
                     srv, player.getUUID(), cfg.damagePull());
+            // 周期显示：无会话时报"下次 enable 会用多少"（settings 里存的，没有则 config 默认）
+            int intervalSec = srv == null ? cfg.defaultIntervalSec()
+                : dev.lx.multibody.session.MultibodySettings.loadOrDefault(
+                    srv, player.getUUID(),
+                    dev.lx.multibody.session.SwitchMode.fixed(cfg.defaultIntervalSec())).minTicks() / 20;
             return new MultibodyNetworking.StatePayload(false, revive, pull,
-                cfg.randomOrder(), "-", 0, null, null, List.of());
+                "-", intervalSec, intervalSec, 0, null, null, global, List.of());
         }
         List<MultibodyNetworking.BodyView> views = new ArrayList<>();
         // 第 0 项 = 你自己（主视角那具），名字用玩家本名
@@ -180,7 +238,8 @@ public final class MultibodyServerNet {
             session.splitAttrNamesInUse(),
             (float) fl[0], (float) fl[1], (float) fl[2], (float) fl[3]);
         return new MultibodyNetworking.StatePayload(true, session.revive(), session.damagePull(),
-            cfg.randomOrder(), session.mode().describe(), session.secondsUntilSwitch(),
-            debug, sc, views);
+            session.mode().describe(),
+            session.mode().minTicks() / 20, session.mode().maxTicks() / 20,
+            session.secondsUntilSwitch(), debug, sc, global, views);
     }
 }

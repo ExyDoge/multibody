@@ -47,7 +47,7 @@ public final class DebugHudElement implements HudElement {
         } else if (!s.active()) {
             lines.add("会话：无（enable 后出现逐身数据）");
             lines.add(String.format("默认：死亡路线=%s 救场=%s 顺序=%s",
-                s.revive() ? "复活" : "阵亡", s.damagePull() ? "开" : "关", s.randomOrder() ? "随机" : "轮转"));
+                s.revive() ? "复活" : "阵亡", s.damagePull() ? "开" : "关", s.global().randomOrder() ? "随机" : "轮转"));
         } else {
             MultibodyNetworking.SessionDebug d = s.debug();
             // ⚠ %.2f 不能吃 int：String.format 抛 IllegalFormatConversionException（1.8.4 实测崩在渲染线程）
@@ -55,7 +55,7 @@ public final class DebugHudElement implements HudElement {
                 s.bodies().size(), s.interval(), (double) s.secondsUntilSwitch(),
                 d == null ? -1 : d.cursor()));
             lines.add(String.format("开关：死亡路线=%s 救场=%s 顺序=%s",
-                s.revive() ? "复活" : "阵亡", s.damagePull() ? "开" : "关", s.randomOrder() ? "随机" : "轮转"));
+                s.revive() ? "复活" : "阵亡", s.damagePull() ? "开" : "关", s.global().randomOrder() ? "随机" : "轮转"));
             if (d != null) {
                 int n = Math.max(1, s.bodies().size());
                 lines.add(String.format("启用前：生命 %.2f · 速度 %.4f · 方块 %.2f · 实体 %.2f",
