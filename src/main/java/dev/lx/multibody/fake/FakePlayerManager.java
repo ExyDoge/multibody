@@ -252,7 +252,11 @@ public final class FakePlayerManager {
                 Multibody.LOGGER.warn("[multibody] restore: read dimension failed for {}", name, t);
             }
         } else {
-            Multibody.LOGGER.warn("[multibody] restore: playerdata missing for fake {} ({})", name, uuid);
+            // ⚠ 1.8.5 实测：.dat 丢了时这里会把它建在 (0,0,0) 出生点，然后
+            // 「在墙里窒息而亡」——真人还在原地，分身全死在半空/墙里，玩家看起来像"游戏坏了"。
+            // 兜底 = 落到主人身边（不带方向也安全：主人一定在一个合法位置上）。
+            Multibody.LOGGER.warn("[multibody] restore: playerdata missing for fake {} ({}), falling back to owner position", name, uuid);
+            level = owner.level();
         }
         GameProfile profile = new GameProfile(uuid, name, copySkins(owner.getGameProfile()));
         ServerPlayer fake = new ServerPlayer(server, level, profile, withMinimalViewDistance(owner.clientInformation()));
@@ -262,6 +266,12 @@ public final class FakePlayerManager {
             } catch (Throwable t) {
                 Multibody.LOGGER.warn("[multibody] restore: load playerdata failed for {}", name, t);
             }
+        }
+        if (!tag.isPresent()) {
+            // 没有 .dat 就没有坐标：直接贴到主人所在地（同样的 Y，稍偏一点防叠人）
+            double angle = Math.toRadians(90.0 * ((slot % 4) + 1));
+            fake.absSnapTo(owner.getX() + Math.cos(angle) * 1.6, owner.getY(),
+                owner.getZ() + Math.sin(angle) * 1.6, owner.getYRot(), owner.getXRot());
         }
         MockConnection connection = new MockConnection();
         CommonListenerCookie cookie = CommonListenerCookie.createInitial(profile, false);

@@ -48,8 +48,17 @@ public abstract class MixinServerPlayer {
         if (!FakePlayerManager.isFake(self) && !MultibodySessions.has(self.getUUID())) {
             return; // 非会话玩家走客户端权威路径
         }
-        boolean grounded = self.onGround() || self.isInWater() || self.onClimbable() || self.isFallFlying();
-        if (grounded) {
+        // ⚠ 1.8.5 实测反馈：「分身在碰到水时似乎会受到掉落伤害」——这条坐实了。
+        //   原来把 onGround / isInWater / onClimbable / isFallFlying 混成一个 grounded，
+        //   于是「从高处砸进水里」也算"落地"，峰值差直接结算伤害；原版里水/梯子/鞘翅都会
+        //   重置坠落高度，根本不该受伤。修 = 分两类：真落地才结算，其余一律只清峰值。
+        boolean landed = self.onGround();
+        boolean fallCancelled = self.isInWater() || self.onClimbable() || self.isFallFlying();
+        if (fallCancelled) {
+            MultibodyFall.clear(self.getUUID());
+            return;
+        }
+        if (landed) {
             Double peak = MultibodyFall.peakOrNull(self.getUUID());
             if (peak != null) {
                 double fall = peak - self.getY();
