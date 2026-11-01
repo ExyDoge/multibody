@@ -77,11 +77,21 @@ public final class CountScreen extends Screen {
             .tooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(
                 "按当前份数立刻重新摊分。\n物品、经验不会丢；属性、饥饿、背包格会重新平均分。")))
             .build());
-        ok.setRectangle(left + PAD, by, bw, BTN_H);
+        // ⚠ setRectangle 的参数顺序是 (width, height, x, y)——不是 (x, y, w, h)！
+        // 传错会把坐标当尺寸，按钮被撑成几百像素盖满整屏（1.8.2 首测就是这个）。用显式 setter。
+        place(ok, left + PAD, by, bw, BTN_H);
 
         Button cancel = addRenderableWidget(Button.builder(Component.literal("取消"), b -> back())
             .build());
-        cancel.setRectangle(left + PAD + bw + 8, by, bw, BTN_H);
+        place(cancel, left + PAD + bw + 8, by, bw, BTN_H);
+    }
+
+    private static void place(net.minecraft.client.gui.components.AbstractWidget w,
+                             int x, int y, int width, int height) {
+        w.setX(x);
+        w.setY(y);
+        w.setWidth(width);
+        w.setHeight(height);
     }
 
     private static int currentCount() {

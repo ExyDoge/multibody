@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.8.2+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.8.3+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,14 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.8.3，份数屏按钮撑满整屏）**：
+  🔴 `AbstractWidget.setRectangle(int,int,int,int)` 的参数顺序是 **(width, height, x, y)**，不是 (x,y,w,h)
+  （字节码实证：内部先 `setSize(a,b)` 再 `setPosition(c,d)`）。我把坐标当尺寸传进去 →
+  按钮被撑成几百像素盖满屏幕（首测截图：整屏灰块 + 只剩"取消"两个字）。
+  修 = 一律用显式 `setX/setY/setWidth/setHeight`。
+  **判准：位置/尺寸混在一起的多参 API，先 javap -c 看它内部调 setSize 还是 setPosition；
+  能分开写就分开写，参数名就是语义。**
 
 - **2026-11-01（1.8.2，份数选择改滑块）**：
   ①`CountScreen` 从 8 行列表改成**整数滑块（1–8）+ 下方实时重算的数据行**（每具生命/饥饿/格数/移速，
