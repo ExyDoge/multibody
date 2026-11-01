@@ -3,6 +3,29 @@
 > 格式见全局 `~/.dsh/AGENTS.md`「多会话协作铁律」第 2 条：只写「为什么改 + 上下文影响」，
 > 不抄「改了什么」（git diff 是权威）。**先写本文件，再改 AGENTS.md。**
 
+## 2026-11-02 · dev.73 高级页双栏化 + 属性池内联（AttrsScreen 下线）
+
+- **为什么**：用户原话「回退回双栏的结构，但是把子页的内容放进去」——
+  上一版把高级页改成单列三段标题（世界行为 / 属性 / 界面），属性仍要跳子页 `AttrsScreen`；
+  用户要的是**双栏骨架 + 属性内容直接内联**，不要再跳页。
+- **上下文影响**：
+  ①🔴 **"隐藏分组"必须同时关 active**：`AbstractWidget.mouseClicked` 只看 `isActive()` 不看 `visible`。
+  双栏里右栏有两套控件占同一片坐标，只靠 visible 过滤 → 看不见的那套照样能点，
+  表现是"点属性栏的空处改到了世界行为的开关"。现在 active 按 `onAdv && advGroup==…` 算，
+  仍然只由 `setEnabled` 一个出口写；visible 仍然只在 `applyTabVisible()` 写。
+  ②🔴 **切换分组前必须先让输入框失焦**：被隐藏的 `EditBox` 若仍持焦点，键盘输入会继续打进
+  看不见的框里（`setFocused(false)` 顺带触发一次提交）。`setAdvGroup` / `switchTab` 都调 `blurAdvBoxes()`。
+  ③**跨分组元素（调试模式）的纵向位置要跟当前分组走**：两组高度差 100px，取 max 会让短的那组
+  下方空一大块，像内容没加载完。改为 `debugY = 当前分组底边 + 间距`。
+  ④**面板高度必须压回屏幕内**：`geometry()` 原样返回内容高度，高 GUI scale（本机 guiScale=4，
+  逻辑分辨率小）时卡片会顶出下边界、关闭按钮跑到屏幕外。加 `ph = min(ph, height-12)`，
+  压小后 `advViewH < advContentH` → 高级页自动走已有的滚轮分支。
+  ⑤**属性池/保底是 config 语义**（只管下次开启会话），因此它们**不读** StatePayload 快照，
+  直接读写 `MultibodyConfig`；提交时机与 `NumBox` 一致（停止输入 500ms / 回车 / 失焦），
+  不用 `setResponder` 热提交（中间值非法，且回填会自激）。
+  ⑥**`AttrsScreen` 已删除**，`MultibodyClient.openAttrsPage()` 同步删除——
+  面板不再有子页跳转，所有控件都在一屏内。
+
 ## 2026-11-01 · dev.67/68 输入框提交、上界 600 的真凶、`write` 再次截断
 
 - **为什么**：用户实测报「按 enter / 点空白都没用」「固定模式下框还在」「无会话时随机点不动」
