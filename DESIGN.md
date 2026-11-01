@@ -299,8 +299,13 @@ MultibodySession（每玩家一份）
 - 真身（active 槽）随原版 playerdata 自然保存，不重复存——它那份 cap 本来就在自己的 .dat 里。
 - 兜底：挂起抛异常 → 退回旧的「完整合并回收」并作废快照；恢复时某个 .dat 丢了 → 跳过该身体，
   全丢则关掉快照并提示 `/multibody reset`。
-- **已知简化**：待复活槽（reviving）没有实体，挂起时先物质化成假人放在它的存档点上——
-  等价于「离线期间它自己复活了」。真·冻结 reviving 需要单独序列化快照，留待后续。
+- **待复活槽（1.8.4 起真·冻结）**：它没有实体，所以**单独序列化**——
+  世界根 `multibody-reviving.json`（与 `multibody-sessions.json` 同级）：
+  槽位 / UUID / 名字 / 物品（`ItemStack.CODEC` 稀疏存 41 格）/ 经验 / 四项属性基值 /
+  饥饿上限 / 格数 / 重生点（`RespawnConfig.CODEC`）/ **列表顺序（= 死亡先后）**。
+  恢复时按顺序接在活身体之后——`cursor` 是 `fakes + revivings` 的统一索引，顺序错就会切错身体。
+  快照写盘失败才退回旧的「物质化」（宁可让它离线挨打，也不能丢份额）。
+  1.8.3 及以前物质化的代价：服务器还开着时它在存档点是个真实体，会挨打、会掉岩浆。
 - 孤儿防护：假人 UUID 平时不落 playerdata（§6 mixin 豁免）；`/multibody disable`、`/multibody reset`、
   手动 `enable` 都会作废挂起快照，`reset` 还会逐槽删掉假人 .dat / advancements / stats。
 

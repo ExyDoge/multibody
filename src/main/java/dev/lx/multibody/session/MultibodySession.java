@@ -155,7 +155,10 @@ public final class MultibodySession {
             self.sendSystemMessage(Component.literal("⚠ 最后一具分身死亡——会话关闭，你只剩自己的身体（/multibody reset 可重开）"));
             return;
         }
-        if (fakes.isEmpty() || !self.isAlive()) {
+        // ⚠ 这里不能是 fakes.isEmpty()：只剩待复活槽时（活身体全灭、玩家还活着）
+        // 倒计时必须继续走，否则玩家得手动 /multibody switch 才能把那一具叫回来。
+        // switchToNext() 本来就支持这种情况（total = fakes + revivings）。
+        if (!self.isAlive()) {
             return;
         }
 
@@ -266,6 +269,16 @@ public final class MultibodySession {
             entityReach += attrBase(body, Attributes.ENTITY_INTERACTION_RANGE);
             hungerTotal += MultibodyHunger.capOf(body);
         }
+        // 待复活槽不在 bodies 里，但它们的份额同样是这个会话的资产：
+        // 漏掉 = disable / enable 重新摊分时那几份 cap 凭空蒸发（1.8.4 修，
+        // 之前冻结槽根本没进快照，所以问题被「物质化」掩盖了）。
+        for (RevivingBody rb : revivings) {
+            maxHealth += rb.maxHealth();
+            speed += rb.speed();
+            blockReach += rb.blockReach();
+            entityReach += rb.entityReach();
+            hungerTotal += rb.hungerCap();
+        }
         applyCaps(self,
             Math.min(maxHealth, preMaxHealth),
             Math.min(speed, preSpeed),
@@ -284,6 +297,9 @@ public final class MultibodySession {
         double capacityTotal = 0;
         for (ServerPlayer body : bodies) {
             capacityTotal += MultibodyCapacity.capOf(body);
+        }
+        for (RevivingBody rb : revivings) {
+            capacityTotal += rb.capacity();
         }
         MultibodyCapacity.set(self.getUUID(), capacityTotal);
         // ★ 先把真身自己那批旧占位符按**新容量**梳理一遍，腾出可用格再搬物品。
@@ -311,6 +327,16 @@ public final class MultibodySession {
             }
             MultibodyCapacity.clear(fake.getUUID());
         }
+        // 待复活槽的物品也要回来（路线 R 的语义是「全量回归」，关会话时同样不能丢）。
+        // snapshotBody 收集时已剔除占位符，这里只需跳过空栈。
+        for (RevivingBody rb : revivings) {
+            for (ItemStack s : rb.inventory()) {
+                if (!s.isEmpty() && !MultibodyCapacity.isPlaceholder(s)) {
+                    self.getInventory().placeItemBackInInventory(s, Prediction.SERVER_ONLY);
+                }
+            }
+        }
+        revivings.clear();
         MultibodyCapacity.enforce(self);
         MultibodySettings.putCapacity(self.level().getServer(), self.getUUID(), capacityTotal);        // 饥饿上限求和持久化（floor 只减不增，无需封顶）；清运行时注册表
         MultibodySettings.putHungerCap(self.level().getServer(), self.getUUID(), hungerTotal);
@@ -479,8 +505,14 @@ public final class MultibodySession {
                                             SwitchMode mode, double preMaxHealth, double preSpeed,
                                             double preBlockReach, double preEntityReach,
                                             int cursor, int ticksUntilSwitch,
-                                            java.util.Map<String, Double> preSplitBases) {
+                                            java.util.Map<String, Double> preSplitBases,
+                                            List<RevivingBody> frozen) {
         MultibodySession session = new MultibodySession(self, fakes, mode);
+        // 待复活槽按 slot 升序接在活身体之后——switchToNext() 用 cursor 做
+        // 「fakes + revivings」的统一索引，顺序错一位就会切错身体（RevivingSnapshot.read 已排序）。
+        if (frozen != null) {
+            session.revivings.addAll(frozen);
+        }
         session.preMaxHealth = preMaxHealth;
         session.preSpeed = preSpeed;
         session.preBlockReach = preBlockReach;
@@ -639,6 +671,7 @@ public final class MultibodySession {
     public List<RevivingBody> revivings() {
         return List.copyOf(revivings);
     }
+
 
     /** 均分/残渣/复活共用的属性写入（reviveBody 复原份额也走这里） */
     public static void setAttrBase(ServerPlayer body, Holder<Attribute> attribute, double value) {

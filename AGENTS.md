@@ -21,7 +21,7 @@
 | 依赖 | **仅 Fabric API**（command-api-v2 / lifecycle-events-v1），无 Carpet / Flashback | 设计 §0 |
 | mixin | **M1 = 零 mixin**（mock 子类 + 每 tick 直调全绕开） | 本文件 |
 
-版本命名：`<mod 版本>+26.3`（当前 **`1.8.3+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板）。
+版本命名：`<mod 版本>+26.3`（当前 **`1.8.4+26.3`** —— 玩法闭环 + 挂起恢复 + enable 收编 + config + 随机轮转 + 属性池/边界开关 + 客户端控制面板 + 待复活槽真·冻结）。
 
 ## 构建命令（同 flashback-ext 模式）
 
@@ -191,6 +191,22 @@ ServerGamePacketListenerImpl / ServerLevel / ServerPlayer 六个类）。
   `isRemoved()` 幂等保护（会话关闭 / 关服清扫 / 掉线回收可能对同一假人各来一次）。
 
 ## 进展
+
+- **2026-11-01（1.8.4，待复活槽真·冻结）**：最后一项功能缺口。1.8.3 及以前挂起时把待复活槽
+  **物质化**成假人再存 playerdata（"没有实体的东西无处可存"），代价是离线期间它其实已经复活成
+  真实体——服务器还开着时会挨打、会掉岩浆。现在只序列化、不物质化：
+  `session/RevivingSnapshot`（世界根 `multibody-reviving.json`，与 `multibody-sessions.json` 同级），
+  物品用 `ItemStack.CODEC` 稀疏存（41 格只存非空）、重生点用 `RespawnConfig.CODEC`（床/锚全在里面）、
+  快照写失败才退回物质化。
+  - 🔴 **降级成纯数据后必须重算所有"枚举实体汇总"的路径**：`mergeBack()` 只汇总 `self + fakes`，
+    冻结槽既不在 bodies 也没有 entity——1.8.3 看着没事只是因为物质化把它混进了 fakes。
+    本版补了四项 cap / 饥饿 / 格数 / **物品**（路线 R 是"全量回归"，关会话也不能丢）。
+    **判准：把 X 从实体降级成数据时，凡是"遍历实体求和/搬运"的代码都要重新点一遍。**
+  - **顺序即语义**：`switchToNext()` 用 `cursor` 做 `fakes + revivings` 的统一索引，
+    revivings 顺序 = **死亡先后**（不是 slot 顺序）→ 快照存 `order` 并按它排序。
+  - **顺带修**：`tick()` 原 `if (fakes.isEmpty() || !self.isAlive()) return` 在活身体全灭后
+    连倒计时都不走，玩家只能手动 `switch`。改成只挡"玩家自己死了"——冻结让这个状态从罕见变常态。
+  - 向后兼容：旧档没有 `multibody-reviving.json`（那时它们是 .dat），读到空列表即正常。
 
 - **2026-11-01（1.8.3，份数屏按钮撑满整屏）→ 已验收通过**：
   🔴 `AbstractWidget.setRectangle(int,int,int,int)` 的参数顺序是 **(width, height, x, y)**，不是 (x,y,w,h)
@@ -756,7 +772,7 @@ M3 死亡两路线（1.1.1 五项覆盖）/ 1.1.1–1.1.4 维护修复与验收�
 
 1. ~~**§9 持久化完全体**（下线挂起 / 关服恢复）~~ → **1.1.5 落地、1.1.6 补齐移速**，
    进出世界已验收（分身位置/血/背包/饥饿/移速均保持）。
-   剩余小尾巴：待复活槽目前是「挂起时物质化」，真·冻结 reviving 快照留待后续
+   ~~剩余小尾巴：待复活槽「挂起时物质化」~~ → **1.8.4 已改为真·冻结**（`multibody-reviving.json`）
 2. ~~**§8 命令**：`/multibody count <n>`~~ → **1.2.0 实现、1.2.1/1.2.2/1.2.3 修物品搬运与容量，已验收**
 3. ~~**§8 命令**：`/multibody damagepull on|off`~~ → **1.3.0 实现，2026-10-29 验收通过**；
    抑制秒数已随 1.4.0 进 config（`damage_pull_suppress_sec`）

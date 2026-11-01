@@ -52,6 +52,7 @@ public class Multibody implements ModInitializer {
             MultibodySessions.suspendAll(server);
             FakePlayerManager.shutdown(server);
             MultibodyPersist.reset();
+            dev.lx.multibody.session.RevivingSnapshot.reset();
             MultibodySettings.reset();
             MultibodyHunger.clearAll();
             MultibodyCapacity.clearAll();

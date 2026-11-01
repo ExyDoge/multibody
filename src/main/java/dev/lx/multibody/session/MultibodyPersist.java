@@ -28,8 +28,9 @@ import java.util.UUID;
  *   写世界根 multibody-sessions.json。
  * 下次该玩家进世界 → 按 JSON 重建假人、从 .dat 读回状态 → 会话原样续上。
  *
- * 待复活槽（reviving）没有实体，挂起时先**物质化**成假人（等价于离线期间它自己复活到存档点）
- * ——这是本版的已知简化，真·冻结 reviving 状态需要单独序列化快照，留待后续。
+ * 待复活槽（reviving）没有实体，1.8.4 起**只序列化、不物质化**（{@link RevivingSnapshot}，
+ * 世界根 multibody-reviving.json）——它留在死亡那一刻，直到轮转轮到它。
+ * 快照写盘失败才退回旧的「物质化」行为：宁可少一层体验，也不能丢份额。
  */
 public final class MultibodyPersist {
     private static final Gson GSON = new Gson();
@@ -45,12 +46,13 @@ public final class MultibodyPersist {
         return SESSIONS.has(owner.toString());
     }
 
-    /** 清掉挂起快照（enable / reset / 恢复成功后） */
+    /** 清掉挂起快照（enable / reset / 恢复成功后）——待复活槽快照一并作废 */
     public static void forget(MinecraftServer server, UUID owner) {
         open(server);
         if (SESSIONS.remove(owner.toString()) != null) {
             save();
         }
+        RevivingSnapshot.drop(server, owner);
     }
 
     /**
@@ -60,12 +62,17 @@ public final class MultibodyPersist {
     public static void suspend(MultibodySession session, MinecraftServer server) {
         UUID owner = session.self().getUUID();
         List<FakePlayerManager.FakeEntry> bodies = new ArrayList<>(session.fakes());
-        // 待复活槽先物质化成实体，否则这一份份额无处可存（丢档）
-        for (RevivingBody rb : session.revivings()) {
-            try {
-                bodies.add(FakePlayerManager.reviveBody(session.self(), rb, server));
-            } catch (Throwable t) {
-                Multibody.LOGGER.warn("[multibody] suspend: materialize reviving slot {} failed (dropped)", rb.slot(), t);
+        // 待复活槽：优先「冻结」（只写快照，不叫成实体）。
+        // 写盘失败才退回物质化——物质化的代价是离线期间它变成真实体、会挨打会掉岩浆，
+        // 但至少份额不丢；两害相权取其轻。
+        if (!RevivingSnapshot.write(server, owner, session.revivings())) {
+            Multibody.LOGGER.warn("[multibody] suspend: reviving snapshot failed, falling back to materialize");
+            for (RevivingBody rb : session.revivings()) {
+                try {
+                    bodies.add(FakePlayerManager.reviveBody(session.self(), rb, server));
+                } catch (Throwable t) {
+                    Multibody.LOGGER.warn("[multibody] suspend: materialize reviving slot {} failed (dropped)", rb.slot(), t);
+                }
             }
         }
         JsonObject o = new JsonObject();
@@ -122,6 +129,8 @@ public final class MultibodyPersist {
         open(server);
         JsonElement el = SESSIONS.get(ownerId.toString());
         if (el == null || !el.isJsonObject()) {
+            // 会话快照没了却还剩待复活快照（reset 清一半 / 手改文件）：顺手清掉，别留幽灵
+            RevivingSnapshot.drop(server, ownerId);
             return false;
         }
         if (MultibodySessions.has(ownerId)) {
@@ -152,7 +161,10 @@ public final class MultibodyPersist {
         // 真身自己那份 cap 注册表也丢了（运行时表），从快照补回
         MultibodyHunger.set(ownerId, o.get("selfHunger").getAsInt());
         MultibodyCapacity.set(ownerId, o.get("selfCapacity").getAsDouble());
-        if (fakes.isEmpty()) {
+        // 待复活槽：1.8.4 起是冻结快照（没有实体、不占 playerdata）；
+        // 1.8.3 及以前它们被物质化成了 .dat，所以旧档这里读到空列表也完全正常。
+        List<RevivingBody> frozen = RevivingSnapshot.read(server, ownerId);
+        if (fakes.isEmpty() && frozen.isEmpty()) {
             // .dat 全丢（被 reset 清过 / 存盘失败）：如实告知，别造一个 1 身会话出来
             forget(server, ownerId);
             owner.sendSystemMessage(net.minecraft.network.chat.Component.literal(
@@ -174,7 +186,7 @@ public final class MultibodyPersist {
         MultibodySession session = MultibodySession.restored(owner, fakes, mode,
             o.get("preMaxHealth").getAsDouble(), o.get("preSpeed").getAsDouble(),
             o.get("preBlockReach").getAsDouble(), o.get("preEntityReach").getAsDouble(),
-            o.get("cursor").getAsInt(), o.get("ticks").getAsInt(), splitBases);
+            o.get("cursor").getAsInt(), o.get("ticks").getAsInt(), splitBases, frozen);
         // 会话级开关不在快照里（settings 已经存了）——恢复时必须读回来，
         // 否则 session 用默认值，下一次挂起就把玩家选的 off 覆盖掉。
         // 从未改过的项落到 config 的出厂默认（1.3.0 的教训：读漏字段会静默覆盖玩家选择）。
@@ -194,8 +206,11 @@ public final class MultibodyPersist {
             MultibodyCapacity.enforce(e.player());
         }
         owner.sendSystemMessage(net.minecraft.network.chat.Component.literal(
-            "✦ 多身会话已恢复：" + (fakes.size() + 1) + " 具身体，周期 " + mode.describe()));
-        Multibody.LOGGER.info("[multibody] session restored: owner={} bodies={}", ownerId, fakes.size() + 1);
+            "✦ 多身会话已恢复：" + (fakes.size() + frozen.size() + 1) + " 具身体（存活 " + (fakes.size() + 1)
+                + (frozen.isEmpty() ? "" : " / 待复活 " + frozen.size() + "，轮到它才在存档点归来")
+                + "），周期 " + mode.describe()));
+        Multibody.LOGGER.info("[multibody] session restored: owner={} bodies={} frozen={}",
+            ownerId, fakes.size() + 1, frozen.size());
         return true;
     }
 
