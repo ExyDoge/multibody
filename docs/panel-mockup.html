@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>multibody 控制面板 · 现状 vs 提案</title>
+<style>
+  :root{
+    --bg:#101014; --border:#5A5A66; --title:#FFFFFF; --text:#D0D0D0;
+    --dim:#8A8A94; --warn:#FFAA55; --health:#CC4444; --barbg:#303036;
+    --btn:#2B2B31; --btnb:#4C4C57; --green:#7FD07F; --blue:#6AA8E0;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:28px;background:#0a0a0c;color:#c8c8d0;
+       font-family:"Microsoft YaHei","Segoe UI",system-ui,sans-serif}
+  h1{font-size:18px;color:#fff;margin:0 0 4px}
+  h2{font-size:14px;color:#9fb4ff;margin:26px 0 10px;border-left:3px solid #4a5fa8;padding-left:8px}
+  .sub{font-size:12px;color:#7a7a86;margin-bottom:18px}
+  .cols{display:flex;gap:32px;flex-wrap:wrap;align-items:flex-start}
+  .col{flex:0 0 auto}
+  .cap{font-size:12px;color:#7a7a86;margin-bottom:8px}
+
+  /* ---- 游戏内面板的比例：1 逻辑像素 = 2 屏幕像素 ---- */
+  .screen{zoom:2;}
+  .panel{
+    width:340px;background:rgba(16,16,20,.94);border:1px solid var(--border);
+    font-family:"Consolas","Courier New",monospace;font-size:9px;line-height:11px;
+    color:var(--text);position:relative;
+  }
+  .panel.old{width:320px}
+  .p-head{padding:10px 10px 2px}
+  .p-title{text-align:center;color:var(--title);font-size:9px;letter-spacing:.5px}
+  .p-body{padding:6px 10px 0}
+  .row{display:flex;align-items:center;gap:6px;height:13px}
+  .dim{color:var(--dim)}
+  .warn{color:var(--warn)}
+  .name{width:88px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:0 0 88px}
+  .bar{flex:0 0 72px;height:7px;background:var(--barbg);position:relative}
+  .bar>i{position:absolute;inset:0 auto 0 0;background:var(--health);display:block}
+  .bar>i.g{background:var(--green)}
+  .bar>i.o{background:var(--warn)}
+
+  .btns{display:flex;gap:4px;padding:8px 10px}
+  .btn{
+    flex:1;height:20px;background:var(--btn);border:1px solid var(--btnb);
+    color:var(--text);font-family:inherit;font-size:9px;line-height:18px;
+    text-align:center;border-radius:0;cursor:default;white-space:nowrap;overflow:hidden;
+  }
+  .btn.on{background:#3a4a3a;border-color:#6f9f6f;color:#c8f0c8}
+  .btn.accent{background:#333a44;border-color:#5f7fa8}
+  .btn.dis{opacity:.4}
+  .btn.wide{flex:0 0 100px}
+  .btn.sm{flex:0 0 16px;padding:0}
+
+  /* tabs */
+  .tabs{display:flex;gap:2px;padding:8px 10px 0}
+  .tab{flex:1;height:16px;line-height:14px;text-align:center;font-size:9px;
+       border:1px solid #3a3a44;background:#1a1a1f;color:#8A8A94}
+  .tab.on{background:#2e3440;border-color:#5A5A66;color:#fff}
+
+  .field{display:flex;align-items:center;height:15px;gap:4px;font-size:9px}
+  .field .lbl{flex:0 0 78px;color:var(--dim)}
+  .field .val{flex:0 0 46px;text-align:center;color:#fff}
+  .scope{font-size:7px;padding:0 3px;border:1px solid #3a3a44;color:#6a6a76;margin-left:auto}
+  .scope.p{border-color:#3f5f3f;color:#7fa87f}
+  .scope.g{border-color:#3f4f6f;color:#7f9fc8}
+  .sep{height:1px;background:#2a2a32;margin:5px 0}
+  .note{font-size:7.5px;color:#6a6a76;line-height:10px;padding:2px 0 4px}
+  .docnote{font-size:11.5px;line-height:1.7;color:#8a6a4a;max-width:360px;margin-top:12px}
+  .docnote b{color:#b08a5a}
+  .p-foot{display:flex;align-items:center;gap:4px;padding:6px 10px 10px}
+  .prog{flex:0 0 120px;height:5px;background:var(--barbg);position:relative}
+  .prog>i{position:absolute;inset:0 auto 0 0;background:#6AA8E0;display:block}
+</style>
+</head>
+<body>
+
+<h1>multibody 控制面板 · 现状 vs 提案</h1>
+<div class="sub">按游戏内逻辑像素 1:2 放大绘制。颜色与字号取自 <code>PanelScreen.java</code> 现有常量。</div>
+
+<div class="cols">
+
+  <!-- ============ 现状 ============ -->
+  <div class="col">
+    <div class="cap">① 现状（1.8.12）</div>
+    <div class="screen">
+      <div class="panel old">
+        <div class="p-head"><div class="p-title">多身控制面板</div></div>
+        <div class="p-body">
+          <div style="font-size:9px;padding:2px 0 1px">3 具身体 · 复活 · 救场开 · 顺序随机</div>
+          <div class="dim" style="font-size:9px;padding-bottom:5px">周期 固定 15 秒 · 12 秒后切换</div>
+
+          <div class="row"><span class="name">ExyDoge(你)</span><span class="bar"><i style="width:72%"></i></span><span class="dim">14/20 饥饿 7/8</span></div>
+          <div class="row"><span class="name">ExyDoge_m1</span><span class="bar"><i style="width:100%"></i></span><span class="dim">7/7 饥饿 8/8</span></div>
+          <div class="row"><span class="name">ExyDoge_m2</span><span class="dim" style="margin-left:88px">待复活</span></div>
+        </div>
+        <div class="btns">
+          <div class="btn">改份数…</div><div class="btn">下一具</div><div class="btn">关闭会话</div>
+        </div>
+        <div class="btns" style="padding-top:0">
+          <div class="btn">死亡：复活</div><div class="btn">救场：开</div><div class="btn">调试HUD：关</div>
+        </div>
+        <div class="btns" style="padding-top:0;justify-content:center">
+          <div class="btn wide">关闭面板</div>
+        </div>
+      </div>
+    </div>
+    <div class="docnote">
+      ⚠ <b>三排按钮权重完全相同</b>（会话操作 / 玩法开关 / 客户端本地），实际操作频率差 10 倍。<br>
+      ⚠ <b>周期、顺序只能看不能改</b>（要打命令或改文件）。<br>
+      ⚠ <b>背包格数根本没显示</b>——分身后每具身体只有 36/n 格，这是最容易踩的坑之一。
+    </div>
+  </div>
+
+  <!-- ============ 提案 ============ -->
+  <div class="col">
+    <div class="cap">② 提案（三页签 + 作用域徽章）</div>
+    <div class="screen">
+      <div class="panel">
+        <div class="p-head"><div class="p-title">多身控制面板</div></div>
+        <div class="tabs">
+          <div class="tab on">状态</div><div class="tab">玩法</div><div class="tab">进阶</div>
+        </div>
+        <div class="p-body">
+          <div style="font-size:9px;padding:3px 0 2px">3 具身体 · 复活 · 救场开 · <span style="color:#FFAA55">随机顺序</span></div>
+          <div class="row" style="height:12px">
+            <span class="dim" style="font-size:8px;flex:0 0 60px">15 秒/次</span>
+            <span class="prog"><i style="width:80%"></i></span>
+            <span class="dim" style="font-size:8px">12s</span>
+          </div>
+          <div class="sep"></div>
+          <div class="row"><span class="name">ExyDoge(你)</span><span class="bar"><i style="width:70%"></i></span><span class="dim">14/20</span><span class="dim" style="margin-left:auto">饿7/8 包6格</span></div>
+          <div class="row"><span class="name">ExyDoge_m1</span><span class="bar"><i style="width:100%"></i></span><span class="dim">7/7</span><span class="dim" style="margin-left:auto">饿8/8 包6格</span></div>
+          <div class="row"><span class="name">ExyDoge_m2</span><span class="dim" style="margin-left:88px;font-size:8px">待复活 · 轮到时回归</span></div>
+        </div>
+        <div class="btns">
+          <div class="btn accent">改份数…</div><div class="btn">切下一具</div><div class="btn">关闭会话</div>
+        </div>
+        <div class="p-foot">
+          <div class="btn" style="flex:0 0 96px;height:14px;line-height:12px;font-size:8px">调试 HUD：关</div>
+          <div style="flex:1"></div>
+          <div class="btn" style="flex:0 0 72px;height:16px;line-height:14px">关闭</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>页签 2 ·「玩法」——常改的都在这儿</h2>
+<div class="cols">
+  <div class="col">
+    <div class="screen">
+      <div class="panel">
+        <div class="p-head"><div class="p-title">多身控制面板</div></div>
+        <div class="tabs">
+          <div class="tab">状态</div><div class="tab on">玩法</div><div class="tab">进阶</div>
+        </div>
+        <div class="p-body" style="padding-bottom:6px">
+          <div class="field"><span class="lbl">切换周期</span>
+            <div class="btn" style="flex:0 0 30px;height:14px;line-height:12px">固定</div>
+            <div class="btn on" style="flex:0 0 30px;height:14px;line-height:12px">随机</div>
+            <span class="scope p">存档</span></div>
+          <div class="field" style="padding-left:78px">
+            <div class="btn sm" style="height:14px;line-height:12px">−</div>
+            <span class="val" style="flex:0 0 34px">5 秒</span>
+            <div class="btn sm" style="height:14px;line-height:12px">+</div>
+            <span class="dim">～</span>
+            <div class="btn sm" style="height:14px;line-height:12px">−</div>
+            <span class="val" style="flex:0 0 34px">30 秒</span>
+            <div class="btn sm" style="height:14px;line-height:12px">+</div>
+          </div>
+          <div class="note">拖动太糙、打命令太慢——±1 秒微调，按住 Shift 一次 ±5</div>
+          <div class="sep"></div>
+          <div class="field"><span class="lbl">切换顺序</span>
+            <div class="btn" style="flex:0 0 44px;height:14px;line-height:12px">轮转</div>
+            <div class="btn on" style="flex:0 0 44px;height:14px;line-height:12px">随机</div>
+            <span class="scope g">全局</span></div>
+          <div class="field"><span class="lbl">死亡路线</span>
+            <div class="btn on" style="flex:0 0 44px;height:14px;line-height:12px">复活</div>
+            <div class="btn" style="flex:0 0 44px;height:14px;line-height:12px">阵亡</div>
+            <span class="scope p">存档</span></div>
+          <div class="field"><span class="lbl">受伤救场</span>
+            <div class="btn on" style="flex:0 0 44px;height:14px;line-height:12px">开</div>
+            <div class="btn" style="flex:0 0 44px;height:14px;line-height:12px">关</div>
+            <span class="scope p">存档</span></div>
+          <div class="field"><span class="lbl">救场冷却</span>
+            <div class="btn sm" style="height:14px;line-height:12px">−</div>
+            <span class="val" style="flex:0 0 40px">4 秒</span>
+            <div class="btn sm" style="height:14px;line-height:12px">+</div>
+            <span class="scope g">全局</span></div>
+          <div class="field"><span class="lbl">切换预警</span>
+            <div class="btn sm" style="height:14px;line-height:12px">−</div>
+            <span class="val" style="flex:0 0 40px">3 秒</span>
+            <div class="btn sm" style="height:14px;line-height:12px">+</div>
+            <span class="scope g">全局</span></div>
+        </div>
+        <div class="p-foot">
+          <div class="btn" style="flex:0 0 96px;height:14px;line-height:12px;font-size:8px">调试 HUD：关</div>
+          <div style="flex:1"></div>
+          <div class="btn" style="flex:0 0 72px;height:16px;line-height:14px">关闭</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col" style="max-width:330px">
+    <div style="font-size:12px;line-height:1.9;color:#9a9aa6">
+      <p><b style="color:#7fd07f">● 存档</b> = 跟着这个世界/这个玩家走，写进 <code>multibody-settings.json</code>。</p>
+      <p><b style="color:#7f9fc8">● 全局</b> = 写进 <code>config/multibody.json</code>，<b>所有世界、所有存档通用</b>。</p>
+      <p style="color:#b08a5a">这两类以前在面板上完全看不出来 —— 玩家不知道改的是"这一次"还是"以后都这样"。
+      加徽章是这次改版最重要的信息补齐。</p>
+      <p style="color:#7a7a86;font-size:11px">数值步进用 ± 而不是滑块：周期 1–600 秒，滑块拖不到精确值；
+      Shift 加速是为了 600 秒这种极端值不用点 600 下。</p>
+    </div>
+  </div>
+</div>
+
+<h2>页签 3 ·「进阶」——改完基本不动的</h2>
+<div class="cols">
+  <div class="col">
+    <div class="screen">
+      <div class="panel">
+        <div class="p-head"><div class="p-title">多身控制面板</div></div>
+        <div class="tabs">
+          <div class="tab">状态</div><div class="tab">玩法</div><div class="tab on">进阶</div>
+        </div>
+        <div class="p-body" style="padding-bottom:6px">
+          <div class="field"><span class="lbl">残渣存在</span>
+            <div class="btn sm" style="height:14px;line-height:12px">−</div>
+            <span class="val" style="flex:0 0 44px">300 秒</span>
+            <div class="btn sm" style="height:14px;line-height:12px">+</div>
+            <span class="scope g">全局</span></div>
+          <div class="sep"></div>
+          <div class="field"><span class="lbl">闲置也掉饥饿</span><div class="btn on" style="flex:0 0 36px;height:14px;line-height:12px">开</div><span class="scope g">全局</span></div>
+          <div class="field"><span class="lbl">分身进 tab</span><div class="btn on" style="flex:0 0 36px;height:14px;line-height:12px">开</div><span class="scope g">全局</span></div>
+          <div class="field"><span class="lbl">分身招幻翼</span><div class="btn on" style="flex:0 0 36px;height:14px;line-height:12px">开</div><span class="scope g">全局</span></div>
+          <div class="field"><span class="lbl">睡觉跳过夜晚</span><div class="btn on" style="flex:0 0 36px;height:14px;line-height:12px">开</div><span class="scope g">全局</span></div>
+          <div class="sep"></div>
+          <div class="field"><span class="lbl">参与均分的属性</span><span class="dim" style="font-size:8px">attack_damage（1 项）</span></div>
+          <div class="field"><span class="lbl">保底值</span><span class="dim" style="font-size:8px">血1 速.03 块1.5 实1.0</span></div>
+          <div class="note">这两项是列表型 / 结构化数据，面板上只读。需要改时提示 <code>config/multibody.json</code>。</div>
+          <div class="sep"></div>
+          <div class="field"><span class="lbl" style="color:#FFAA55">重置</span>
+            <div class="btn" style="flex:0 0 92px;height:14px;line-height:12px;border-color:#7a5a3a;color:#FFAA55">属性重置为原版…</div>
+            <span class="dim" style="font-size:7.5px">需二次确认</span></div>
+        </div>
+        <div class="p-foot">
+          <div class="btn" style="flex:0 0 96px;height:14px;line-height:12px;font-size:8px">调试 HUD：关</div>
+          <div style="flex:1"></div>
+          <div class="btn" style="flex:0 0 72px;height:16px;line-height:14px">关闭</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>信息补齐清单</h2>
+<table style="border-collapse:collapse;font-size:12px;margin-top:6px">
+  <tr style="color:#8fa8d8"><th style="text-align:left;padding:4px 12px 4px 0">现在只能在文件里改</th><th style="text-align:left;padding:4px 12px 4px 0">改了影响谁</th><th style="text-align:left;padding:4px 0">提案位置</th></tr>
+  <tr><td style="padding:3px 12px 3px 0">切换周期 <code>default_interval</code></td><td>存档（有命令无面板）</td><td>玩法</td></tr>
+  <tr><td style="padding:3px 12px 3px 0">切换顺序 <code>random_order</code></td><td>全局</td><td>玩法</td></tr>
+  <tr><td style="padding:3px 12px 3px 0">救场冷却 <code>damage_pull_suppress_sec</code></td><td>全局</td><td>玩法</td></tr>
+  <tr><td style="padding:3px 12px 3px 0">切换预警 <code>warn_seconds</code></td><td>全局</td><td>玩法</td></tr>
+  <tr><td style="padding:3px 12px 3px 0">残渣存在 <code>essence_despawn_sec</code></td><td>全局</td><td>进阶</td></tr>
+  <tr><td style="padding:3px 12px 3px 0">闲置掉饥饿 <code>idle_hunger</code></td><td>全局</td><td>进阶</td></tr>
+  <tr><td style="padding:3px 12px 3px 0">分身进 tab <code>show_in_tab</code></td><td>全局</td><td>进阶</td></tr>
+  <tr><td style="padding:3px 12px 3px 0">分身招幻翼 <code>warn_phantom</code></td><td>全局</td><td>进阶</td></tr>
+  <tr><td style="padding:3px 12px 3px 0">睡觉跳夜 <code>sleep_skip_night</code></td><td>全局</td><td>进阶</td></tr>
+  <tr><td style="padding:3px 12px 3px 0">属性池 <code>split_attributes</code></td><td>全局</td><td>进阶（只读）</td></tr>
+  <tr><td style="padding:3px 12px 3px 0">保底表 <code>attribute_floors</code></td><td>全局</td><td>进阶（只读）</td></tr>
+</table>
+
+<div style="margin-top:26px;font-size:11px;color:#5a5a66">
+  Mockup file: <code>projects/minecraft/mods/multibody/docs/panel-mockup.html</code>
+</div>
+
+</body>
+</html>
