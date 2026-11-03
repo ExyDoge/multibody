@@ -17,3 +17,6 @@ crash-reports/
 Thumbs.db
 *.log
 .dsh/
+# AI 工作流文件与内部开发日志（只留在本地，不进版本控制）
+AGENTS.md
+docs/internal/

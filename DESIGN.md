@@ -1,10 +1,10 @@
 # multibody · 多身 mod 设计文档
 
-> 状态：**设计定版，未实施**（v1.3，2026-10-24：饥饿改「比例门槛 + 绝对池子」语义；
+> 状态：**已实施**（文档修订 v1.3，2026-10-24：饥饿改「比例门槛 + 绝对池子」语义；
 > 此前同日：cap 统一继承模型 + 可分属性池 +「受伤救场」「死亡复活 / 阵亡继承」两玩法）。
 > 目标：MC Java **26.3** / Fabric。启用后把一个玩家拆成 x 具"分身"，
 > 原版属性均分给各分身，并按固定/随机周期在各分身之间轮转操控。
-> 实施时在本目录建工程 `AGENTS.md`（进展 / 决策 / 踩坑都记那儿），本文件只管设计。
+> 本文件只管设计；实现细节与踩坑记录见源码注释与 commit 历史。
 
 ---
 
@@ -13,18 +13,16 @@
 | 项 | 值 | 依据 |
 |---|---|---|
 | 目标 MC | **26.3**（"Wilderness Bound"，2026-09-15 发布，data pack format 121.0） | minecraft.net 官方公告 |
-| 测试实例 | `D:\.minecraft\versions\26.3-Fabric 0.19.5` | `docs\mod-dev-env.md` |
+| 测试实例 | MC 26.3 + Fabric Loader 0.19.5 | 官方发布 |
 | Java | **25**（`java-runtime-epsilon`） | 同上 |
-| Gradle | **9.7.0**（解压版 `scratch\gradle-9.7.0`，无 wrapper） | flashback-ext 现役 |
+| Gradle | **9.7.0**（已带 wrapper，`./gradlew` 即可） | 实测 |
 | Loom | **1.18.2**（26.3 官方公告推荐 1.17+；1.18.2 已被 flashback-ext 的 mc26.3 分支实测可用） | 同上 |
 | Mappings | **无混淆**：`noIntermediateMappings()` + stub tiny mappings | 26.1+ 原版未混淆 |
-| Loader / Fabric API | 0.19.5 / **0.165.0+26.3**（与实例一致） | mod-dev-env.md |
+| Loader / Fabric API | 0.19.5 / **0.165.0+26.3** | 实测 |
 | 依赖策略 | **仅 Fabric API**，运行时零前置（不依赖 Carpet / Flashback） | — |
 
-- 版本命名沿用 flashback-ext 定下的惯例：`<mod 版本>+26.3`（首版即 `0.1.0+26.3`）。
-- 构建命令照抄 flashback-ext 模式（JAVA_HOME=epsilon、`GRADLE_USER_HOME=scratch\gradle-home`、
-  jar 产物不进工作区）。
-- 工作区归属：`projects\minecraft\mods\multibody\`（父 git 仓库跟踪手写文件）。
+- 版本命名：`<base>[-<channel>.<build>]+26.3`，build 号取 `git rev-list --count HEAD`，不手工 bump。
+- 构建：`./gradlew build`，产物 `build/libs/multibody-<version>+26.3.jar`。
 
 ## 1. 玩法模型（一句话）
 
@@ -355,5 +353,5 @@ MultibodySession（每玩家一份）
 - Fabric for Minecraft 26.3：<https://fabricmc.net/2026/09/15/263.html>
 - Minecraft Java 26.3 官方更新说明：<https://www.minecraft.net/en-us/article/minecraft-java-edition-26-3>
 - Fabric API 26.3（Modrinth）：<https://modrinth.com/project/P7dR8mSH>
-- 工作区环境快照：`projects\minecraft\docs\mod-dev-env.md`；
-  构建链/调试协议先例：`projects\minecraft\mods\flashback-ext\AGENTS.md`
+
+  
