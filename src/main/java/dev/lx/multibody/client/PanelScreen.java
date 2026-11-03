@@ -1423,7 +1423,8 @@ public final class PanelScreen extends Screen {
         int floorRow0 = st + gp + (st + gp) * 2 + gp;          // 属性池 + 候选 2 行 + 间距
         int floorRow1 = floorRow0 + st + gp;
         int btnRow = floorRow1 + st + gp;
-        int contentBottom = btnRow + st + hint + gp + st;      // + 注脚 + 导出布局行
+        // + 注脚；导出布局那一行只在调试模式下占位
+        int contentBottom = btnRow + st + hint + (MultibodyClient.debugHudOn() ? gp + st : 0);
         attrContentH = contentBottom;
 
         int maxScroll = Math.max(0, attrContentH - attrViewH);
@@ -1459,9 +1460,15 @@ public final class PanelScreen extends Screen {
         // 重置是危险操作，**缩到半个宽度**，不该和普通按钮一样大（用户要求）
         place(attrsDefaultButton, advRightX, attrBtnRowY, floorW, st);
         place(resetButton, advRightX + floorW + 8, attrBtnRowY, floorW, st);
-        // 「导出布局」放在属性组最下面，整宽
-        place(dumpLayoutButton, advRightX, attrBtnRowY + st + hint + gp, advRightW, st);
-        attrBottomY = attrBtnRowY + st + hint + gp + st;
+        // 「导出布局」是调试工具，**只在调试模式下占位**（关着时挪到一个不影响布局的位置）
+        if (MultibodyClient.debugHudOn()) {
+            place(dumpLayoutButton, advRightX, attrBtnRowY + st + hint + gp, advRightW, st);
+            attrBottomY = attrBtnRowY + st + hint + gp + st;
+        } else {
+            // 挪到视口外（不可见也不可点），且不计入内容高度
+            place(dumpLayoutButton, advRightX, advTopY - st - 100, advRightW, st);
+            attrBottomY = attrBtnRowY + st + hint;
+        }
 
         // —— 调试模式：贴版面底部、紧跟「关闭」上方 ——
         //   🔴 现在属性组会滚动，内容不会再顶到调试模式，所以不再需要「让位到左栏」的兜底。
@@ -1573,6 +1580,11 @@ public final class PanelScreen extends Screen {
         setEnabled(advAttrTab, onAdv, true);
         // 调试模式跨分组，两组都可见可点
         setEnabled(debugButton, onAdv, true);
+        // 🔴「导出布局」是**调试工具**，正式版不该出现在界面上：
+        //   它跟着「调试模式」开关走（用户 2026-11-03：作为正式版发布的话这个按钮不必要）。
+        //   注意 visible 在 applyTabVisible 里按同一个条件算，两处必须一致。
+        setEnabled(dumpLayoutButton, onAdvAttr, MultibodyClient.debugHudOn());
+
         // 属性组：属性池 / 候选 / 保底都是纯 config 读写，不依赖会话状态。
         // ⚠ 全部再与 inAttrViewport() 取与——滚动出视口的控件不可点（与 applyTabVisible 的 visible 判据同源）。
         setEnabled(attrPoolBox, onAdvAttr, inAttrViewport(attrPoolBox));
@@ -1583,7 +1595,6 @@ public final class PanelScreen extends Screen {
             setEnabled(b, onAdvAttr, inAttrViewport(b));
         }
         setEnabled(attrsDefaultButton, onAdvAttr, inAttrViewport(attrsDefaultButton));
-        setEnabled(dumpLayoutButton, onAdvAttr, inAttrViewport(dumpLayoutButton));
         // 重置要求无会话（有会话时摊分语义会打架，与 /multibody reset 的限制一致）
         setEnabled(resetButton, onAdvAttr, !active && inAttrViewport(resetButton));
 
@@ -1626,6 +1637,11 @@ public final class PanelScreen extends Screen {
             }
             // 高级页内部再按左栏分组过滤；
             // 左栏两个分组按钮与调试模式（跨分组）不在这两个列表里，恒 visible。
+            // 调试专用控件：调试模式关着时不显示
+            if (w == dumpLayoutButton && !MultibodyClient.debugHudOn()) {
+                w.visible = false;
+                continue;
+            }
             if (advWorldWidgets.contains(w)) {
                 w.visible = advGroup == ADV_GROUP_WORLD;
             } else if (advAttrWidgets.contains(w)) {
