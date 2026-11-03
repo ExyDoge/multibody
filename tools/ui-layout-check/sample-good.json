@@ -1,0 +1,62 @@
+{
+  "screen": {
+    "width": 640,
+    "height": 360,
+    "guiScale": 4
+  },
+  "tab": 2,
+  "compactUi": false,
+  "metricTier": 2,
+  "widgets": [
+    {
+      "type": "Button",
+      "label": "状态",
+      "x": 20,
+      "y": 22,
+      "w": 190,
+      "h": 22,
+      "visible": true,
+      "active": true
+    },
+    {
+      "type": "Button",
+      "label": "玩法",
+      "x": 214,
+      "y": 22,
+      "w": 190,
+      "h": 22,
+      "visible": true,
+      "active": true
+    },
+    {
+      "type": "Button",
+      "label": "高级",
+      "x": 408,
+      "y": 22,
+      "w": 190,
+      "h": 22,
+      "visible": true,
+      "active": true
+    },
+    {
+      "type": "Button",
+      "label": "关闭",
+      "x": 278,
+      "y": 320,
+      "w": 84,
+      "h": 20,
+      "visible": true,
+      "active": true
+    },
+    {
+      "type": "Button",
+      "label": "调试模式 开",
+      "x": 262,
+      "y": 294,
+      "w": 116,
+      "h": 20,
+      "visible": true,
+      "active": true
+    }
+  ]
+}

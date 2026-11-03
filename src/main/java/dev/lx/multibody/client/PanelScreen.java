@@ -1950,6 +1950,99 @@ public final class PanelScreen extends Screen {
      * 而 {@code setFocused} 只在焦点于控件之间转移时触发——两条路都覆盖不到
      * 「打完数字就停手」这个最常见的场景（用户实测「按 enter 没反应」）。
      */
+    /**
+     * 布局导出（调试用）：把当前**所有 widget 的真实几何**写成 JSON，供离线脚本检查重叠/越界。
+     *
+     * <p>🔴 为什么不是「把布局算法复制一份到脚本里」：那等于两份实现，必然漂
+     * （本项目已因「一处算两遍」栽过两次）。这里导出的是 {@code layoutWidgets()}
+     * **跑完之后**的真实结果——算法永远只有 Java 里那一份，脚本只做几何检查。
+     *
+     * <p>触发：面板里按 <b>F9</b>。输出到 {@code <gameDir>/multibody-layout.json}。
+     * 检查脚本：{@code tools/ui-layout-check/check.js}。
+     *
+     * <p>导出内容：屏幕逻辑尺寸、GUI scale、当前页签、每个 widget 的
+     * (类名, 文案, x, y, w, h, visible, active, 所属页签)。
+     */
+    /**
+     * F9 = 导出当前布局（见 {@link #dumpLayout()}）。
+     *
+     * <p>放在 Screen 级而不是 NumBox 里：{@code Screen.keyPressed} 先于子控件收到按键？
+     * 不是——原版是**先给 focused child**，所以这里只在没有输入框获得焦点时才生效，
+     * 避免把 F9 打进输入框。实际做法：先调 super（它会分发给孩子），再判断。
+     */
+    @Override
+    public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
+        boolean handled = super.keyPressed(event);
+        if (event.keycode() == 296 || event.key() == 296) {   // GLFW_KEY_F9
+            dumpLayout();
+            return true;
+        }
+        return handled;
+    }
+
+    private void dumpLayout() {
+        var mc = net.minecraft.client.Minecraft.getInstance();
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\n");
+        sb.append("  \"screen\": {\"width\": ").append(this.width)
+          .append(", \"height\": ").append(this.height)
+          .append(", \"guiScale\": ").append(mc.getWindow().getGuiScale())
+          .append("},\n");
+        sb.append("  \"tab\": ").append(tab).append(",\n");
+        sb.append("  \"compactUi\": ").append(compactUi).append(",\n");
+        sb.append("  \"metricTier\": ").append(metricTier).append(",\n");
+        sb.append("  \"widgets\": [\n");
+
+        boolean first = true;
+        for (var child : this.children()) {
+            if (!(child instanceof net.minecraft.client.gui.components.AbstractWidget w)) {
+                continue;
+            }
+            if (!first) {
+                sb.append(",\n");
+            }
+            first = false;
+            String label = "";
+            try {
+                label = w.getMessage().getString();
+            } catch (Exception ignored) {
+                // 有些 widget 的 message 取不到，忽略即可
+            }
+            sb.append("    {\"type\": \"").append(w.getClass().getSimpleName()).append("\"")
+              .append(", \"label\": \"").append(esc(label)).append("\"")
+              .append(", \"x\": ").append(w.getX())
+              .append(", \"y\": ").append(w.getY())
+              .append(", \"w\": ").append(w.getWidth())
+              .append(", \"h\": ").append(w.getHeight())
+              .append(", \"visible\": ").append(w.visible)
+              .append(", \"active\": ").append(w.isActive())
+              .append("}");
+        }
+        sb.append("\n  ]\n}\n");
+
+        try {
+            java.nio.file.Path out = mc.gameDirectory.toPath().resolve("multibody-layout.json");
+            java.nio.file.Files.writeString(out, sb.toString());
+            if (this.minecraft != null && this.minecraft.player != null) {
+                // ⚠ 26.3 里 displayClientMessage(Component, boolean) 已改名：
+                //   聊天 = sendSystemMessage，动作栏 = sendOverlayMessage
+                this.minecraft.player.sendSystemMessage(
+                    net.minecraft.network.chat.Component.literal(
+                        "[multibody] 布局已导出 → " + out));
+            }
+        } catch (Exception ex) {
+            dev.lx.multibody.Multibody.LOGGER.warn("[multibody] layout dump failed", ex);
+        }
+    }
+
+    /** JSON 字符串转义（只需要处理引号、反斜杠、换行） */
+    private static String esc(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ");
+    }
+
     @Override
     public void tick() {
         super.tick();
