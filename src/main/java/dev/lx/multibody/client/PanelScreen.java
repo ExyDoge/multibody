@@ -1337,24 +1337,29 @@ public final class PanelScreen extends Screen {
         y += controlH;
 
         // 第 6 行：冷却 + 预警（两组并排）
-        // 🔴 原写法「两组各占一半 + 标签右对齐到组起点」会让第二组的标签
-        //   撞上第一组的 + 按钮（用户实测：只差 2px，看着就是贴着/被压住）。
-        //   正确做法：**按「标签宽度 + 控件宽度」顺序累加**，两组均分剩余空间。
-        int coolLabelW = this.font.width("冷却") + 8;
+        //
+        // 🔴 三次返工换来的定案（用户 2026-11-03 逐张截图指出）：
+        //   ①第一组控件**必须从 x0 起**——和上面 5 行的控件左边界对齐，
+        //     否则整列是歪的（上一版把标签塞进了 x0 之后，控件整体右移）。
+        //   ②两组之间要有**明显间距**，不能靠「各占一半」硬分（那会让两组等宽但贴脸）。
+        //   ③第二组的标签放在自己那组控件左边，不占左列。
+        // 所以：第一组 = [x0 起 90px]，第二组 = [第一组结束 + 24px] 起，标签 + 控件顺序排。
         int warnLabelW = this.font.width("预警") + 8;
-        int groupW = (rightEdge - x0 - 12) / 2;             // 两组之间的 12px 间距
+        int groupCtrlW = PM_W + 2 + BOX_W + 2 + PM_W;       // 一组控件总宽 = 90
+        int groupGap = 24;                                   // 两组之间的呼吸
 
-        // 第一组：标签 + 控件（标签在左）
-        place(suppressMinus, x0 + coolLabelW, y, PM_W, stepH);
-        place(suppressBox, x0 + coolLabelW + PM_W + 2, y, BOX_W, stepH);
-        place(suppressPlus, x0 + coolLabelW + PM_W + 2 + BOX_W + 2, y, PM_W, stepH);
+        // 第一组：控件从 x0 起（与上面各行左对齐）
+        place(suppressMinus, x0, y, PM_W, stepH);
+        place(suppressBox, x0 + PM_W + 2, y, BOX_W, stepH);
+        place(suppressPlus, x0 + PM_W + 2 + BOX_W + 2, y, PM_W, stepH);
 
-        // 第二组：从 x0 + groupW + 12 起，标签仍在左
-        int b = x0 + groupW + 12;
-        warnLabelX = b;
-        place(warnMinus, b + warnLabelW, y, PM_W, stepH);
-        place(warnBox, b + warnLabelW + PM_W + 2, y, BOX_W, stepH);
-        place(warnPlus, b + warnLabelW + PM_W + 2 + BOX_W + 2, y, PM_W, stepH);
+        // 第二组：标签 + 控件，从第一组之后 + groupGap 起
+        int warnX = x0 + groupCtrlW + groupGap;
+        warnLabelX = warnX;
+        int warnCtrlX = warnX + warnLabelW;
+        place(warnMinus, warnCtrlX, y, PM_W, stepH);
+        place(warnBox, warnCtrlX + PM_W + 2, y, BOX_W, stepH);
+        place(warnPlus, warnCtrlX + PM_W + 2 + BOX_W + 2, y, PM_W, stepH);
 
         // ——— 高级页：双栏（左栏选分组，右栏出控件）———
         // 用户原话：「回退回双栏的结构，但是把子页的内容放进去」。
