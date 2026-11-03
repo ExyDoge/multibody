@@ -110,6 +110,8 @@ public final class PanelScreen extends Screen {
     private int rowGap = 6;
     /** 属性组里「标签 + 控件」同一行时，标签占的宽度（保底 4 字 / 属性池 3 字） */
     private static final int INLINE_LABEL_W = 46;
+    /** 世界行为「残渣」那一行的标签文案（宽度按 font 实测，不写死） */
+    private static final String WORLD_ROW_LABEL = "残渣存在时间";
     /** 「需先关闭会话」注释行高度（跟在「属性重置」按钮下方） */
     /** 「需先关闭会话」注释行高度（跟在「属性重置」按钮下方） */
     private int resetHintH = 11;
@@ -1241,6 +1243,8 @@ public final class PanelScreen extends Screen {
     private int playContentH;
     /** 卡片顶边（layout 时缓存，视口判据要用） */
     private int panelTop;
+    /** 玩法页「预警」标签的 x（layout 时算，绘制共用） */
+    private int warnLabelX;
 
     /**
      * 按当前几何摆好 widget。
@@ -1339,6 +1343,7 @@ public final class PanelScreen extends Screen {
         place(suppressBox, a + PM_W + 2, y, BOX_W, stepH);
         place(suppressPlus, a + PM_W + 2 + BOX_W + 2, y, PM_W, stepH);
         int b = x0 + half + 8;
+        warnLabelX = b - labelW;    // 标签右对齐到控件起点左侧
         place(warnMinus, b, y, PM_W, stepH);
         place(warnBox, b + PM_W + 2, y, BOX_W, stepH);
         place(warnPlus, b + PM_W + 2 + BOX_W + 2, y, PM_W, stepH);
@@ -1379,7 +1384,10 @@ public final class PanelScreen extends Screen {
 
         // —— 世界行为：只有 3 行，原版尺寸永远装得下，不做滚动 ——
         //   残渣行改成「标签在左、控件同排」（用户 2026-11-03：和第二页的显示逻辑对齐）
-        int cxw = advRightX + INLINE_LABEL_W;
+        // 🔴 标签宽度必须**按 font 实测**：「残渣存在时间」6 个汉字 ≈54px，
+        //   而 INLINE_LABEL_W=46 是按「属性池」3 个字定的 —— 直接复用会压住控件（用户截图实测）。
+        int worldLabelW = this.font.width(WORLD_ROW_LABEL) + 6;
+        int cxw = advRightX + worldLabelW;
         worldLabelY = advTop;
         place(essenceMinus, cxw, advTop, PM_W, st);
         cxw += PM_W + 2;
@@ -1410,7 +1418,10 @@ public final class PanelScreen extends Screen {
         int sy = advTop - attrScroll;                          // 内容起点（滚动后）
 
         poolLabelY = sy;
-        place(attrPoolBox, advRightX + INLINE_LABEL_W, sy, advRightW - INLINE_LABEL_W, st);
+        // 同样按 font 实测，别用固定常量（改文案时会静默压住控件）
+        int poolLabelW = this.font.width("属性池") + 6;
+        place(attrPoolBox, advRightX + Math.max(INLINE_LABEL_W, poolLabelW), sy,
+            advRightW - Math.max(INLINE_LABEL_W, poolLabelW), st);
         presetTopY = sy + st + gp;
         int presetW = (advRightW - 2 * gp) / 3;
         for (int i = 0; i < PRESETS.length; i++) {
@@ -1420,9 +1431,14 @@ public final class PanelScreen extends Screen {
         }
         floorRowY0 = sy + floorRow0;
         floorRowY1 = sy + floorRow1;
-        int floorW = (advRightW - INLINE_LABEL_W - 8) / 2;
+        int floorLabelW = 0;
+        for (String n : FLOOR_NAMES) {
+            floorLabelW = Math.max(floorLabelW, this.font.width(n) + 6);
+        }
+        floorLabelW = Math.max(INLINE_LABEL_W, floorLabelW);
+        int floorW = (advRightW - floorLabelW - 8) / 2;
         for (int i = 0; i < 4; i++) {
-            int bx = advRightX + INLINE_LABEL_W + (i % 2) * (floorW + 8);
+            int bx = advRightX + floorLabelW + (i % 2) * (floorW + 8);
             int by = (i / 2 == 0 ? floorRowY0 : floorRowY1);
             place(floorBoxes[i], bx, by, floorW, st);
         }
@@ -1848,7 +1864,7 @@ public final class PanelScreen extends Screen {
         label(g, "死亡路线", x, y + controlH * 3);
         label(g, "受伤救场", x, y + controlH * 4);
         label(g, "冷却", x, y + controlH * 5);
-        label(g, "预警", x + (pw - pad * 2 - labelW - 8) / 2 + 8, y + controlH * 5);
+        label(g, "预警", warnLabelX, y + controlH * 5);
 
         // 数值由 EditBox 自己画，这里只画分隔符与单位
         g.centeredText(this.font, Component.literal(random ? "~" : "·"),
@@ -1885,7 +1901,7 @@ public final class PanelScreen extends Screen {
 
         if (advGroup == ADV_GROUP_WORLD) {
             // 标签与控件同排（残渣行，与玩法页一致）
-            g.text(this.font, "残渣存在时间", advRightX, worldLabelY + 6, COLOR_DIM);
+            g.text(this.font, WORLD_ROW_LABEL, advRightX, worldLabelY + 6, COLOR_DIM);
         } else {
             // 🔴 属性组要滚动：文字层必须裁到视口内，否则会画到调试模式/关闭按钮上面。
             //   裁剪范围 = advTopY .. advTopY+attrViewH
