@@ -1336,17 +1336,25 @@ public final class PanelScreen extends Screen {
         place(pullOffButton, x0 + SEG_W + GAP, y, SEG_W, stepH);
         y += controlH;
 
-        // 第 6 行：冷却 + 预警（两组，各占一半）
-        int half = (rightEdge - x0 - 8) / 2;
-        int a = x0;
-        place(suppressMinus, a, y, PM_W, stepH);
-        place(suppressBox, a + PM_W + 2, y, BOX_W, stepH);
-        place(suppressPlus, a + PM_W + 2 + BOX_W + 2, y, PM_W, stepH);
-        int b = x0 + half + 8;
-        warnLabelX = b - labelW;    // 标签右对齐到控件起点左侧
-        place(warnMinus, b, y, PM_W, stepH);
-        place(warnBox, b + PM_W + 2, y, BOX_W, stepH);
-        place(warnPlus, b + PM_W + 2 + BOX_W + 2, y, PM_W, stepH);
+        // 第 6 行：冷却 + 预警（两组并排）
+        // 🔴 原写法「两组各占一半 + 标签右对齐到组起点」会让第二组的标签
+        //   撞上第一组的 + 按钮（用户实测：只差 2px，看着就是贴着/被压住）。
+        //   正确做法：**按「标签宽度 + 控件宽度」顺序累加**，两组均分剩余空间。
+        int coolLabelW = this.font.width("冷却") + 8;
+        int warnLabelW = this.font.width("预警") + 8;
+        int groupW = (rightEdge - x0 - 12) / 2;             // 两组之间的 12px 间距
+
+        // 第一组：标签 + 控件（标签在左）
+        place(suppressMinus, x0 + coolLabelW, y, PM_W, stepH);
+        place(suppressBox, x0 + coolLabelW + PM_W + 2, y, BOX_W, stepH);
+        place(suppressPlus, x0 + coolLabelW + PM_W + 2 + BOX_W + 2, y, PM_W, stepH);
+
+        // 第二组：从 x0 + groupW + 12 起，标签仍在左
+        int b = x0 + groupW + 12;
+        warnLabelX = b;
+        place(warnMinus, b + warnLabelW, y, PM_W, stepH);
+        place(warnBox, b + warnLabelW + PM_W + 2, y, BOX_W, stepH);
+        place(warnPlus, b + warnLabelW + PM_W + 2 + BOX_W + 2, y, PM_W, stepH);
 
         // ——— 高级页：双栏（左栏选分组，右栏出控件）———
         // 用户原话：「回退回双栏的结构，但是把子页的内容放进去」。
