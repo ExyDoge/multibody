@@ -337,21 +337,16 @@ public final class PanelScreen extends Screen {
         int statusH = 13 + 14 + bodyRows * rowH + 8;
         // ② 玩法页：6 行控件 + 一行作用域说明（11px）
         int playH = 6 * controlH + 14;
-        // ③ 高级页（双栏：左栏选分组，右栏出控件）：
-        //    右栏「世界行为」 残渣行 + 两排开关
-        //    右栏「属性」     属性池（标签内联）+ 候选 3×2 + 保底 2×2 + 默认/重置 + 注脚
-        //    贴底：调试模式一行（紧跟「关闭」上方）
-        // 🔴 高度从内容反推（取两组里更高的那个），不写常量估算。
-        int advWorldH = rowLabelH + stepH + rowGap          // 残渣行（label + 控件）
-            + (stepH + rowGap) * 2;                           // 两排开关
-        int advAttrH = stepH + rowGap                         // 属性池（标签内联，无额外 label 行）
-            + (stepH + rowGap) * 2                            // 候选按钮 3 列 × 2 行
-            + (stepH + rowGap) * 2                            // 四个保底，每行两个（标签内联）
-            + rowGap + stepH                                  // 默认 / 重置一行
-            + resetHintH                                      // 「需先关闭会话」注脚
-            + rowGap + stepH;                                 // 导出布局一行
-        int advH = Math.max(advWorldH, advAttrH)                // 右栏（两个分组取高）
-            + rowGap + stepH                                  // 贴底的调试模式一行
+        // ③ 高级页（双栏，**固定原版尺寸**，属性组超出则滚动）：
+        //    世界行为 3 行，永远装得下
+        //    属性组   7 行，用 ADV_MIN_VIEW_H 作为视口下限，多出来的靠滚动
+        // 🔴 关键：属性组**不把全部内容算进卡片高度**——它自己滚动，
+        //   否则内容越多卡片越高，又把屏幕撑爆（这正是之前压扁按钮的起因）。
+        int advWorldH = ADV_LABEL_H + ADV_STEP_H + ADV_GAP      // 残渣行
+            + (ADV_STEP_H + ADV_GAP) * 2;                       // 两排开关
+        int advAttrH = ADV_MIN_VIEW_H;                          // 视口下限，不是内容全高
+        int advH = Math.max(advWorldH, advAttrH)
+            + ADV_GAP + ADV_STEP_H                              // 贴底的调试模式一行
             + 12;                                               // 与关闭按钮之间的呼吸
 
         int contentH = Math.max(Math.max(statusH, playH), advH);
@@ -1211,8 +1206,30 @@ public final class PanelScreen extends Screen {
         {20, 26, 20, 13, 14, 11, 12},   // 1 原版尺寸：其余全部情况（scale 1~5）；pad 12 才能让 scale 5 也装下
     };
 
+    /**
+     * **高级页固定用原版尺寸**，不跟档位走（用户 2026-11-03 裁定）。
+     *
+     * <p>理由：高级页的两组内容性质不同——
+     * 「世界行为」只有 3 行，原版尺寸**永远装得下**，没必要为了塞进小屏而压扁它；
+     * 「属性」有 7 行，装不下时**用滚动**（照原版对话框的做法），而不是压扁。
+     * 压扁会让按钮和 9px 文字的比例失衡（1.56x），这才是「按钮显得怪」的根源。
+     */
+    private static final int ADV_STEP_H = 20;
+    private static final int ADV_GAP = 5;
+    private static final int ADV_LABEL_H = 14;
+    private static final int ADV_HINT_H = 11;
+    /** 属性组的最小视口高度：低于它就没法用了，宁可让面板高一点 */
+    private static final int ADV_MIN_VIEW_H = 118;
+
+    /** 属性组的滚动偏移（0 = 顶部） */
+    private int attrScroll;
+    /** 属性组视口高度（layout 时算） */
+    private int attrViewH;
+    /** 属性组内容总高度（layout 时算） */
+    private int attrContentH;
+
     /** 本帧的「理想档」：由逻辑高度决定，装不下时再往下退。 */
-    private int metricTier = 2;
+    private int metricTier = 1;
 
     /**
      * 按逻辑高度选出「理想档」的**上限**（实际档位由 {@link #resolveTier} 逐级下退）。
@@ -1244,9 +1261,10 @@ public final class PanelScreen extends Screen {
         int gp = COMPACT_GAP;
         int statusH = 13 + 14 + rh + 8;
         int playH = 6 * ct + 14;
-        // 属性组 7 行（属性池 / 候选×2 / 保底×2 / 默认重置 / 导出布局）→ 6 个行间隔
-        int advH = Math.max(rl + st + gp + (st + gp) * 2, st + gp + (st + gp) * 6 + hint)
-            + gp + st + 12;
+        // 🔴 高级页**固定用 ADV_* 常量**，不跟档位走（属性组自己滚动）。
+        //   这里必须与 geometry() 的算法逐项相同——两处各算一遍必然漂。
+        int advWorldH = ADV_LABEL_H + ADV_STEP_H + ADV_GAP + (ADV_STEP_H + ADV_GAP) * 2;
+        int advH = Math.max(advWorldH, ADV_MIN_VIEW_H) + ADV_GAP + ADV_STEP_H + 12;
         int contentH = Math.max(Math.max(statusH, playH), advH);
         boolean tight = tier == 0;
         int cpad = tight ? 5 : 8;
@@ -1412,104 +1430,79 @@ public final class PanelScreen extends Screen {
         place(advWorldTab, advLeftX, advTop, ADV_LEFT_W, advTabH);
         place(advAttrTab, advLeftX, advTop + advTabH + rowGap, ADV_LEFT_W, advTabH);
 
-        // —— 可用高度：从 advTop 到「关闭」按钮上沿 ——
-        //   关闭按钮在 closeY，留 6px 呼吸 + 调试模式那一行 + 6px
-        int closeTop = closeY;
+        // —— 高级页固定用原版尺寸（不跟档位走），属性组超出则滚动 ——
+        final int st = ADV_STEP_H;
+        final int gp = ADV_GAP;
+        final int lh = ADV_LABEL_H;
+        final int hint = ADV_HINT_H;
 
-        // 🔴 高级页不再自己决定「用哪一档」——档位由 {@link #resolveTier()} 按**整块卡片**
-        //   求解后放在 stepH / rowGap / controlH 里（三页共用一块高度，必须一起降级）。
-        int availH = Math.max(40, closeTop - 6 - stepH - 6 - advTop);
+        // 关闭按钮在 closeY；调试模式贴它上方
+        int closeTop = closeY;
+        int availH = Math.max(60, closeTop - 6 - st - 6 - advTop);
         debugY = advTop + availH + 6;
 
-        // 每组各占几行（与下面的累加逐项对齐）
-        final int wRows = 2;      // 两排开关
-        final int aRows = 7;      // 属性池 / 候选×2 / 保底×2 / 默认重置 / 导出布局
-        final int aFoot = resetHintH;
-
-        int wNatural = rowLabelH + stepH + rowGap + (stepH + rowGap) * wRows;
-        // aRows 现在是 7：属性池 / 候选×2 / 保底×2 / 默认重置 / 导出布局
-        int aNatural = stepH + rowGap + (stepH + rowGap) * (aRows - 1) + aFoot;
-        int needH = Math.max(wNatural, aNatural);
-        int extra = availH - needH;
-        advCompact = extra < 0;
-        // 富余均分进行距（上限 +14，再多就显得散了）；不够就压行距
-        int dynGap;
-        if (extra >= 0) {
-            int slots = wRows + aRows + 1;
-            dynGap = rowGap + Math.min(14, extra / Math.max(1, slots));
-        } else {
-            dynGap = Math.max(0, rowGap + extra / Math.max(1, wRows + aRows + 1));
-        }
-
-        // —— 世界行为：残渣行 + 四个开关 2×2 ——
-        final int wLabH = rowLabelH;        // 残渣行 label 占的高度
+        // —— 世界行为：只有 3 行，原版尺寸永远装得下，不做滚动 ——
+        final int wLabH = lh;
         int cxw = advRightX;
         worldLabelY = advTop;
-        place(essenceMinus, cxw, advTop + wLabH, PM_W, stepH);
+        place(essenceMinus, cxw, advTop + wLabH, PM_W, st);
         cxw += PM_W + 2;
-        place(essenceBox, cxw, advTop + wLabH, BOX_W, stepH);
+        place(essenceBox, cxw, advTop + wLabH, BOX_W, st);
         cxw += BOX_W + 2;
-        place(essencePlus, cxw, advTop + wLabH, PM_W, stepH);
-        boolTopY = advTop + wLabH + stepH + dynGap;
+        place(essencePlus, cxw, advTop + wLabH, PM_W, st);
+        boolTopY = advTop + wLabH + st + gp;
         int boolW = (advRightW - 8) / 2;
         for (int e = 0; e < 4; e++) {
             int bx = advRightX + (e % 2) * (boolW + 8);
-            int by = boolTopY + (e / 2) * (stepH + dynGap);
-            place(advancedBools[e], bx, by, boolW, stepH);
+            int by = boolTopY + (e / 2) * (st + gp);
+            place(advancedBools[e], bx, by, boolW, st);
         }
 
-        // —— 属性：属性池（标签在左，同一行）+ 候选 3×2 + 保底 2×2 + 默认/重置 ——
-        //   标签从「上方一行」改成「左侧同排」：省 14px × 3 行，高 GUI scale 下很关键。
-        poolLabelY = advTop;
-        place(attrPoolBox, advRightX + INLINE_LABEL_W, advTop, advRightW - INLINE_LABEL_W, stepH);
-        presetTopY = advTop + stepH + dynGap;
-        int presetW = (advRightW - 2 * rowGap) / 3;
+        // —— 属性组：内容 7 行，装不下就滚动（照原版对话框：内容整体上移 + 裁剪）——
+        //   视口 = advTop .. debugY 之间
+        attrViewH = Math.max(ADV_MIN_VIEW_H, debugY - gp - advTop);
+
+        // 内容总高度（从属性组顶边算到最后一行的底边）
+        int floorRow0 = st + gp + (st + gp) * 2 + gp;          // 属性池 + 候选 2 行 + 间距
+        int floorRow1 = floorRow0 + st + gp;
+        int btnRow = floorRow1 + st + gp;
+        int contentBottom = btnRow + st + hint + gp + st;      // + 注脚 + 导出布局行
+        attrContentH = contentBottom;
+
+        int maxScroll = Math.max(0, attrContentH - attrViewH);
+        attrScroll = Math.clamp(attrScroll, 0, maxScroll);
+        int sy = advTop - attrScroll;                          // 内容起点（滚动后）
+
+        poolLabelY = sy;
+        place(attrPoolBox, advRightX + INLINE_LABEL_W, sy, advRightW - INLINE_LABEL_W, st);
+        presetTopY = sy + st + gp;
+        int presetW = (advRightW - 2 * gp) / 3;
         for (int i = 0; i < PRESETS.length; i++) {
-            int bx = advRightX + (i % 3) * (presetW + rowGap);
-            int by = presetTopY + (i / 3) * (stepH + dynGap);
-            place(presetButtons[i], bx, by, presetW, stepH);
+            int bx = advRightX + (i % 3) * (presetW + gp);
+            int by = presetTopY + (i / 3) * (st + gp);
+            place(presetButtons[i], bx, by, presetW, st);
         }
-        floorRowY0 = presetTopY + (stepH + dynGap) * 2 + rowGap;
-        floorRowY1 = floorRowY0 + stepH + dynGap;
+        floorRowY0 = sy + floorRow0;
+        floorRowY1 = sy + floorRow1;
         int floorW = (advRightW - INLINE_LABEL_W - 8) / 2;
         for (int i = 0; i < 4; i++) {
             int bx = advRightX + INLINE_LABEL_W + (i % 2) * (floorW + 8);
             int by = (i / 2 == 0 ? floorRowY0 : floorRowY1);
-            place(floorBoxes[i], bx, by, floorW, stepH);
+            place(floorBoxes[i], bx, by, floorW, st);
         }
-        attrBtnRowY = floorRowY1 + stepH + rowGap;
+        attrBtnRowY = sy + btnRow;
         // 重置是危险操作，**缩到半个宽度**，不该和普通按钮一样大（用户要求）
-        place(attrsDefaultButton, advRightX, attrBtnRowY, floorW, stepH);
-        place(resetButton, advRightX + floorW + 8, attrBtnRowY, floorW, stepH);
-        // 「导出布局」放在属性组最下面（注脚下方），整宽
-        place(dumpLayoutButton, advRightX, attrBtnRowY + stepH + resetHintH + rowGap, advRightW, stepH);
-        attrBottomY = attrBtnRowY + stepH + resetHintH + rowGap + stepH;
+        place(attrsDefaultButton, advRightX, attrBtnRowY, floorW, st);
+        place(resetButton, advRightX + floorW + 8, attrBtnRowY, floorW, st);
+        // 「导出布局」放在属性组最下面，整宽
+        place(dumpLayoutButton, advRightX, attrBtnRowY + st + hint + gp, advRightW, st);
+        attrBottomY = attrBtnRowY + st + hint + gp + st;
 
-        // —— 调试模式：贴版面底部、紧跟「关闭」上方（用户：「放在『关闭』脑门上」）——
-        //   **固定宽度**，不撑满（用户：换页时被撑开很难看）
-        //
-        // 🔴 兜底：高 GUI scale（本机 guiScale=5 实测）时可用高度不够，右栏内容会顶到
-        //   调试模式那一行。此时**让调试模式让位到左栏下方**——左栏只有两个分组按钮、
-        //   下方是大片空地，是这一屏里唯一还有余量的地方。
-        //   判据用「属性组底边」（两组里更高的那个）与贴底位置直接比较，不估算。
-        int leftColBottom = advTop + (advTabH + rowGap) * 2 + rowGap;
-        if (attrBottomY > debugY) {
-            debugY = leftColBottom;
-            debugLeftColumn = true;
-        } else {
-            debugLeftColumn = false;
-        }
-        // 🔴 两处用户实测反馈（2026-11-02）：
-        //   ①「调试模式这个按钮大了一圈」——原来写死 132，比右栏半宽按钮（floorW≈116）大；
-        //     **贴底行要跟它上面那行的按钮同宽**，否则一眼就看出来是「外来的」。
-        //   ②「没有居中对齐，不好看」——它与「关闭」同层，应该水平居中，
-        //     居中本身就把它和上面两栏在视觉上分开了，不需要再加一条分隔线。
-        //   落到左栏的兜底分支同理：收窄到左栏宽度并在左栏内居中。
-        int debugW = debugLeftColumn ? ADV_LEFT_W : (advRightW - 8) / 2;
-        int debugX = debugLeftColumn
-            ? advLeftX + (ADV_LEFT_W - debugW) / 2
-            : advRightX + (advRightW - debugW) / 2;
-        place(debugButton, debugX, debugY, debugW, stepH);
+        // —— 调试模式：贴版面底部、紧跟「关闭」上方 ——
+        //   🔴 现在属性组会滚动，内容不会再顶到调试模式，所以不再需要「让位到左栏」的兜底。
+        int debugW = (advRightW - 8) / 2;
+        int debugX = advRightX + (advRightW - debugW) / 2;
+        place(debugButton, debugX, debugY, debugW, st);
     }
 
     /**
@@ -1615,18 +1608,19 @@ public final class PanelScreen extends Screen {
         setEnabled(advAttrTab, onAdv, true);
         // 调试模式跨分组，两组都可见可点
         setEnabled(debugButton, onAdv, true);
-        // 属性组：属性池 / 候选 / 保底都是纯 config 读写，不依赖会话状态
-        setEnabled(attrPoolBox, onAdvAttr, true);
+        // 属性组：属性池 / 候选 / 保底都是纯 config 读写，不依赖会话状态。
+        // ⚠ 全部再与 inAttrViewport() 取与——滚动出视口的控件不可点（与 applyTabVisible 的 visible 判据同源）。
+        setEnabled(attrPoolBox, onAdvAttr, inAttrViewport(attrPoolBox));
         for (Button b : presetButtons) {
-            setEnabled(b, onAdvAttr, true);
+            setEnabled(b, onAdvAttr, inAttrViewport(b));
         }
         for (FloorBox b : floorBoxes) {
-            setEnabled(b, onAdvAttr, true);
+            setEnabled(b, onAdvAttr, inAttrViewport(b));
         }
-        setEnabled(attrsDefaultButton, onAdvAttr, true);
-        setEnabled(dumpLayoutButton, onAdvAttr, true);
+        setEnabled(attrsDefaultButton, onAdvAttr, inAttrViewport(attrsDefaultButton));
+        setEnabled(dumpLayoutButton, onAdvAttr, inAttrViewport(dumpLayoutButton));
         // 重置要求无会话（有会话时摊分语义会打架，与 /multibody reset 的限制一致）
-        setEnabled(resetButton, onAdvAttr, !active);
+        setEnabled(resetButton, onAdvAttr, !active && inAttrViewport(resetButton));
 
         // ⚠ 输入框的值必须在这里回填，不能放绘制方法里：
         //   绘制每帧都跑、且 setValue 会触发 responder → 发命令 → 服务端推新快照 → 再绘制，
@@ -1669,11 +1663,30 @@ public final class PanelScreen extends Screen {
             if (advWorldWidgets.contains(w)) {
                 w.visible = advGroup == ADV_GROUP_WORLD;
             } else if (advAttrWidgets.contains(w)) {
-                w.visible = advGroup == ADV_GROUP_ATTR;
+                // 🔴 滚动后跑出视口的控件必须连 visible 一起关：
+                //   mouseClicked 只看 isActive()，看不见的按钮照样能点。
+                //   active 那边由 onState() 的 inAttrViewport() 同步兜住。
+                w.visible = advGroup == ADV_GROUP_ATTR && inAttrViewport(w);
             } else {
                 w.visible = true;
             }
         }
+    }
+
+    /**
+     * 控件是否完整落在属性组的视口内（滚动裁剪用）。
+     *
+     * <p>只有「高级页 + 属性分组」才有视口概念；其它情况一律返回 true。
+     * ⚠ 这个判据必须与 {@link #drawAdvanced} 里的 scissor 范围**一致**，
+     * 否则会出现「看得见但点不到」或「看不见但能点」。
+     */
+    private boolean inAttrViewport(AbstractWidget w) {
+        if (tab != TAB_ADV || advGroup != ADV_GROUP_ATTR) {
+            return true;
+        }
+        int top = advTopY;
+        int bottom = advTopY + attrViewH;
+        return w.getY() >= top && w.getY() + w.getHeight() <= bottom;
     }
 
     /** 固定模式下应当整块隐藏的控件（随机上限那一组） */
@@ -1913,6 +1926,10 @@ public final class PanelScreen extends Screen {
             // 标签与控件同排（残渣行）
             g.text(this.font, "残渣存在", advRightX, worldLabelY + 6, COLOR_DIM);
         } else {
+            // 🔴 属性组要滚动：文字层必须裁到视口内，否则会画到调试模式/关闭按钮上面。
+            //   裁剪范围 = advTopY .. advTopY+attrViewH
+            g.enableScissor(left + 1, advTopY, left + pw - 1, advTopY + attrViewH);
+
             // 属性池：标签在左、输入框在右（同一行）
             g.text(this.font, "属性池", advRightX, poolLabelY + 6, COLOR_DIM);
             // 四个保底的标签同样内联在框左侧，两行各两个
@@ -1922,12 +1939,27 @@ public final class PanelScreen extends Screen {
                 int ly = (i / 2 == 0 ? floorRowY0 : floorRowY1) + 6;
                 g.text(this.font, FLOOR_NAMES[i], lx, ly, COLOR_DIM);
             }
-            // 重置按钮的注脚：只在真有会话时出现（没会话时它本来就能点，不需要解释）
+            // 重置按钮的注脚：只在真有会话时出现
             if (s.active()) {
                 g.text(this.font, "需先关闭会话",
-                    advRightX + floorW + 8, attrBtnRowY + stepH + 2, 0xFF6A6A76);
+                    advRightX + floorW + 8, attrBtnRowY + ADV_STEP_H + 2, 0xFF6A6A76);
             }
+
+            g.disableScissor();
+            drawScrollbar(g, left + pw - pad - 3, advTopY, attrViewH, attrContentH, attrScroll);
         }
+    }
+
+    /** 画一条细滚动条（只在内容超出时才画） */
+    private void drawScrollbar(GuiGraphicsExtractor g, int x, int y, int viewH, int contentH, int scroll) {
+        if (contentH <= viewH) {
+            return;
+        }
+        g.fill(x, y, x + 2, y + viewH, 0x40FFFFFF);
+        int barH = Math.max(12, viewH * viewH / contentH);
+        int maxScroll = contentH - viewH;
+        int barY = y + (viewH - barH) * scroll / Math.max(1, maxScroll);
+        g.fill(x, barY, x + 2, barY + barH, 0xFFA0A0B0);
     }
 
     private static final int LEFT_BOTTOM = 0;
@@ -2093,6 +2125,33 @@ public final class PanelScreen extends Screen {
         if (attrPoolBox != null && attrPoolBox.pendingCommit()) {
             attrPoolBox.commitNow();
         }
+    }
+
+    /**
+     * 鼠标滚轮：**只在高级页的「属性」分组里滚**。
+     *
+     * <p>用户 2026-11-03：「属性其实可以模仿原版对话框内容过多的时候，做相同的滚动逻辑」。
+     * 原版对话框的做法是「内容整体上移 + 裁剪到视口」，这里一样——
+     * 区别是只滚属性组，世界行为组只有 3 行不需要滚。
+     *
+     * <p>⚠ 与之前被否定的「假滚动」的区别：那次是给**整页**做滚动、且没有视口概念，
+     * 滚了不知道自己在哪。这次有明确的视口边界 + 滚动条，且只作用于一个分组。
+     */
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (tab == TAB_ADV && advGroup == ADV_GROUP_ATTR) {
+            int maxScroll = Math.max(0, attrContentH - attrViewH);
+            if (maxScroll > 0) {
+                int next = Math.clamp(
+                    attrScroll - (int) Math.round(scrollY * ADV_STEP_H), 0, maxScroll);
+                if (next != attrScroll) {
+                    attrScroll = next;
+                    layoutWidgets();
+                }
+                return true;
+            }
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     /**
