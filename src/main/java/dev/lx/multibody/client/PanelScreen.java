@@ -1191,24 +1191,24 @@ public final class PanelScreen extends Screen {
     // ==================================================================
 
     /**
-     * **尺寸档**：按逻辑高度从紧到松排。数值是「单行控件高 / 行高 / 底部按钮高」。
+     * **尺寸档**：只有两档——「原版尺寸」与「紧凑」。
      *
-     * <p>用户原话（2026-11-03）：「不只是调试模式的按钮偏瘦，所有按钮在 scale&lt;6 的情况下
-     * 都偏挤」→ 追问后明确：「按钮高度太扁，所以应该在 scale 偏小的时候加按钮高度」。
+     * <p>🔴 历史教训（2026-11-03）：曾经做过「尺寸跟逻辑分辨率走」的六档，
+     * 逻辑高度越大按钮越高（14→18→22→24→28→32）。用户实测六遍后否决：
+     * 「guiScale=1/2/3/4 的时候按钮高度会相当大」「**参考原版 UI 尺寸，风险最小**。
+     * 6 的压扁是没办法，但其它相应的其实不需要拉高高度」。
      *
-     * <p>🔴 为什么「固定 20px」不行：20px 是原版按钮尺寸，它是在**逻辑高度 240～360**
-     * 这个区间里调出来的。逻辑高度越小（GUI scale 越大），同样 20 逻辑像素占屏幕比例越大，
-     * 看着越厚实；反过来逻辑高度越大（scale 越小），20px 就越像一条扁横条。
-     * **尺寸应该跟逻辑高度走，而不是跟常量走。**
+     * <p>根因：**文字高度是恒定的 9px**，不随逻辑分辨率变。按钮从 14 长到 32，
+     * 「按钮高 / 文字高」的比值就从 1.56x 涨到 3.56x —— 视觉上按钮越来越「胖」。
+     * 原版 20px 按钮配 9px 字（≈2.2x）是调好的比例，**不该按屏幕大小去改它**。
+     *
+     * <p>所以：**默认永远用原版尺寸**（20px），只有「逻辑高度装不下」时才掉到紧凑档
+     * （scale 6 这类极端情况，压扁是不得已）。
      */
     private static final int[][] METRIC_TIERS = {
         // {stepH, controlH, btnH, rowH, rowLabelH, resetHintH, pad}
-        {14, 19, 16, 11, 12, 10, 8},    // 0 逻辑高度 ~240（guiScale 6）
-        {18, 24, 20, 12, 13, 10, 9},    // 1 ~288（guiScale 5）：pad 给 9 才能刚好塞进 276
-        {22, 28, 22, 14, 15, 12, 14},   // 2 ~360（guiScale 4）
-        {24, 30, 24, 15, 16, 12, 15},   // 3 ~480（guiScale 3）
-        {28, 34, 28, 17, 18, 13, 17},   // 4 ~540（1080p guiScale 2）
-        {32, 38, 32, 19, 20, 14, 19},   // 5 更大窗口
+        {14, 19, 16, 11, 12, 10, 8},    // 0 紧凑：只有逻辑高度装不下时才用（scale 6）
+        {20, 26, 20, 13, 14, 11, 12},   // 1 原版尺寸：其余全部情况（scale 1~5）；pad 12 才能让 scale 5 也装下
     };
 
     /** 本帧的「理想档」：由逻辑高度决定，装不下时再往下退。 */
@@ -1229,20 +1229,23 @@ public final class PanelScreen extends Screen {
                 break;
             }
         }
-        // 面板宽度与标签列跟着逻辑高度长：只长高度会让按钮变成又高又窄的怪形状
-        float k = Math.max(1f, (float) this.height / 340f);
-        panelW = Math.min(MAX_PANEL_W, Math.round(PANEL_W_BASE * k));
-        labelW = Math.min(100, Math.round(72f * k));
+        // 面板宽度固定原值——原版 UI 的比例是调好的，不该按屏幕大小改（用户 2026-11-03 裁定）
+        panelW = PANEL_W_BASE;
+        labelW = 72;
     }
 
     /** 某一档在当前内容下需要多高（单具身体时估算，用于选档上限） */
     private int tierNeed(int tier) {
         int[] m = METRIC_TIERS[tier];
         int st = m[0], ct = m[1], bh = m[2], rh = m[3], rl = m[4], hint = m[5], pd = m[6];
-        int gp = Math.max(COMPACT_GAP, st / 4);
+        // ⚠ 用**最小行距**估算，不是标准行距：layoutWidgets 的 dynGap 会把富余摊开、
+        //   不足时压到 COMPACT_GAP。用标准行距估会低估容量，把本该用原版尺寸的屏幕误判到紧凑档
+        //   （scale 5 实测就差这 25px）。
+        int gp = COMPACT_GAP;
         int statusH = 13 + 14 + rh + 8;
         int playH = 6 * ct + 14;
-        int advH = Math.max(rl + st + gp + (st + gp) * 2, st + gp + (st + gp) * 5 + hint)
+        // 属性组 7 行（属性池 / 候选×2 / 保底×2 / 默认重置 / 导出布局）→ 6 个行间隔
+        int advH = Math.max(rl + st + gp + (st + gp) * 2, st + gp + (st + gp) * 6 + hint)
             + gp + st + 12;
         int contentH = Math.max(Math.max(statusH, playH), advH);
         boolean tight = tier == 0;
