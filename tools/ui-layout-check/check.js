@@ -88,6 +88,20 @@ for (let i = 0; i < vis.length; i++) {
   }
 }
 
+// —— 3b. 控件溢出卡片（卡片外的东西画不出来也点不到）——
+const panel = data.panel;
+if (panel) {
+  for (const w of vis) {
+    if (w.x < panel.x || w.y < panel.y ||
+        w.x + w.w > panel.x + panel.w || w.y + w.h > panel.y + panel.h) {
+      problems.push({
+        code: 'OUT-OF-PANEL', a: w,
+        msg: `「${w.label || w.type}」(${w.x},${w.y},${w.w}x${w.h}) 超出卡片 (${panel.x},${panel.y},${panel.w}x${panel.h})`,
+      });
+    }
+  }
+}
+
 // —— 4. 几何完全重复 ——
 const seen = new Map();
 for (const w of vis) {
@@ -107,6 +121,13 @@ for (const w of vis) {
 console.log(`屏幕 ${screen.width}x${screen.height} (guiScale ${screen.guiScale}) · 页签 ${TAB_NAMES[tab] ?? tab}` +
   ` · ${compactUi ? '紧凑档' : '标准档'} (tier ${metricTier})`);
 console.log(`控件 ${widgets.length} 个，可见 ${vis.length} 个`);
+if (data.panel) {
+  const p = data.panel;
+  const bottomGap = screen.height - (p.y + p.h);
+  console.log(`卡片 ${p.w}x${p.h} @ (${p.x},${p.y})，下边距 ${bottomGap}px`);
+  // 卡片下方剩余空间过大 = 布局没吃满（不是错误，但值得看一眼）
+  if (bottomGap > 40) console.log(`  ⚠ 卡片下方还剩 ${bottomGap}px，可能是高度没算准`);
+}
 
 if (verbose) {
   console.log('\n--- 可见控件 ---');

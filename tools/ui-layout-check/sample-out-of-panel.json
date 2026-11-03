@@ -1,0 +1,38 @@
+{
+  "screen": {
+    "width": 427,
+    "height": 267,
+    "guiScale": 6
+  },
+  "panel": {
+    "x": 10,
+    "y": 10,
+    "w": 407,
+    "h": 247
+  },
+  "tab": 2,
+  "compactUi": true,
+  "metricTier": 0,
+  "widgets": [
+    {
+      "type": "Plain",
+      "label": "正常按钮",
+      "x": 20,
+      "y": 20,
+      "w": 100,
+      "h": 14,
+      "visible": true,
+      "active": true
+    },
+    {
+      "type": "Plain",
+      "label": "溢出卡片",
+      "x": 380,
+      "y": 20,
+      "w": 100,
+      "h": 14,
+      "visible": true,
+      "active": true
+    }
+  ]
+}

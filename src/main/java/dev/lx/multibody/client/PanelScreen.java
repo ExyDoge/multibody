@@ -2009,6 +2009,12 @@ public final class PanelScreen extends Screen {
           .append(", \"height\": ").append(this.height)
           .append(", \"guiScale\": ").append(mc.getWindow().getGuiScale())
           .append("},\n");
+        int[] geo = geometry();
+        sb.append("  \"panel\": {\"x\": ").append(geo[0])
+          .append(", \"y\": ").append(geo[1])
+          .append(", \"w\": ").append(geo[2])
+          .append(", \"h\": ").append(geo[3])
+          .append("},\n");
         sb.append("  \"tab\": ").append(tab).append(",\n");
         sb.append("  \"compactUi\": ").append(compactUi).append(",\n");
         sb.append("  \"metricTier\": ").append(metricTier).append(",\n");
