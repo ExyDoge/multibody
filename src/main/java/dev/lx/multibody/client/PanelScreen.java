@@ -210,6 +210,7 @@ public final class PanelScreen extends Screen {
     private Button essencePlus;
     private final Button[] advancedBools = new Button[4];
     private Button debugButton;
+    private Button dumpLayoutButton;
     private Button resetButton;
 
     // —— 高级页 / 属性分组（内联自原 AttrsScreen，改的是 config，只影响下次开启会话）——
@@ -347,7 +348,8 @@ public final class PanelScreen extends Screen {
             + (stepH + rowGap) * 2                            // 候选按钮 3 列 × 2 行
             + (stepH + rowGap) * 2                            // 四个保底，每行两个（标签内联）
             + rowGap + stepH                                  // 默认 / 重置一行
-            + resetHintH;                                     // 「需先关闭会话」注脚
+            + resetHintH                                      // 「需先关闭会话」注脚
+            + rowGap + stepH;                                 // 导出布局一行
         int advH = Math.max(advWorldH, advAttrH)                // 右栏（两个分组取高）
             + rowGap + stepH                                  // 贴底的调试模式一行
             + 12;                                               // 与关闭按钮之间的呼吸
@@ -618,6 +620,14 @@ public final class PanelScreen extends Screen {
                 + "启用前的原始值（均分的分母）、会话游标与倒计时。\n"
                 + "排查用，平时关着；也影响饥饿条旁那行精确读数。"))
             .build());
+        // 「导出布局」：F9 的替代入口（用户实测「没看到文件」，说明隐藏快捷键不可靠）
+        dumpLayoutButton = addRenderableWidget(Button.builder(Component.literal("导出布局"),
+                b -> dumpLayout())
+            .tooltip(tip("把当前所有控件的实际位置导出成 multibody-layout.json，\n"
+                + "放到游戏目录下。配合 tools/ui-layout-check/check.js 做排版自检。"))
+            .build());
+        tabAdvWidgets.add(dumpLayoutButton);
+
         resetButton = addRenderableWidget(Button.builder(Component.literal("属性重置为原版…"),
                 b -> MultibodyClient.confirmReset())
             .tooltip(tip("把四项属性拨回原版默认，并清除分身残留数据。\n"
@@ -687,6 +697,7 @@ public final class PanelScreen extends Screen {
         }
         advAttrWidgets.add(attrsDefaultButton);
         advAttrWidgets.add(resetButton);
+        advAttrWidgets.add(dumpLayoutButton);
 
 
         // ——— 底部 ———
@@ -1409,10 +1420,11 @@ public final class PanelScreen extends Screen {
 
         // 每组各占几行（与下面的累加逐项对齐）
         final int wRows = 2;      // 两排开关
-        final int aRows = 6;      // 属性池 / 候选×2 / 保底×2 / 默认重置
+        final int aRows = 7;      // 属性池 / 候选×2 / 保底×2 / 默认重置 / 导出布局
         final int aFoot = resetHintH;
 
         int wNatural = rowLabelH + stepH + rowGap + (stepH + rowGap) * wRows;
+        // aRows 现在是 7：属性池 / 候选×2 / 保底×2 / 默认重置 / 导出布局
         int aNatural = stepH + rowGap + (stepH + rowGap) * (aRows - 1) + aFoot;
         int needH = Math.max(wNatural, aNatural);
         int extra = availH - needH;
@@ -1466,7 +1478,9 @@ public final class PanelScreen extends Screen {
         // 重置是危险操作，**缩到半个宽度**，不该和普通按钮一样大（用户要求）
         place(attrsDefaultButton, advRightX, attrBtnRowY, floorW, stepH);
         place(resetButton, advRightX + floorW + 8, attrBtnRowY, floorW, stepH);
-        attrBottomY = attrBtnRowY + stepH + resetHintH;
+        // 「导出布局」放在属性组最下面（注脚下方），整宽
+        place(dumpLayoutButton, advRightX, attrBtnRowY + stepH + resetHintH + rowGap, advRightW, stepH);
+        attrBottomY = attrBtnRowY + stepH + resetHintH + rowGap + stepH;
 
         // —— 调试模式：贴版面底部、紧跟「关闭」上方（用户：「放在『关闭』脑门上」）——
         //   **固定宽度**，不撑满（用户：换页时被撑开很难看）
@@ -1607,6 +1621,7 @@ public final class PanelScreen extends Screen {
             setEnabled(b, onAdvAttr, true);
         }
         setEnabled(attrsDefaultButton, onAdvAttr, true);
+        setEnabled(dumpLayoutButton, onAdvAttr, true);
         // 重置要求无会话（有会话时摊分语义会打架，与 /multibody reset 的限制一致）
         setEnabled(resetButton, onAdvAttr, !active);
 
@@ -1973,7 +1988,13 @@ public final class PanelScreen extends Screen {
     @Override
     public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
         boolean handled = super.keyPressed(event);
-        if (event.keycode() == 296 || event.key() == 296) {   // GLFW_KEY_F9
+        // 🔴 26.3 的 KeyEvent：key = 翻译后的键值（input() 读它），keycode = 原始键码（shortcutKey() 读它）。
+        //   F9 的 GLFW 键码是 296。两个字段都试，并把收到的值打进日志——
+        //   上次没生成文件时无法判断是「键没到」还是「写失败」，所以这里必须留痕。
+        dev.lx.multibody.Multibody.LOGGER.info(
+            "[multibody] PanelScreen keyPressed: key={} keycode={} modifiers={}",
+            event.key(), event.keycode(), event.modifiers());
+        if (event.keycode() == 296 || event.key() == 296) {
             dumpLayout();
             return true;
         }
@@ -2023,6 +2044,10 @@ public final class PanelScreen extends Screen {
         try {
             java.nio.file.Path out = mc.gameDirectory.toPath().resolve("multibody-layout.json");
             java.nio.file.Files.writeString(out, sb.toString());
+            // 🔴 必须打日志：用户「没看到文件」时，要能区分「没触发」「写失败」「写到别处」
+            dev.lx.multibody.Multibody.LOGGER.info(
+                "[multibody] layout dumped: {} (gameDir={}, widgets={})",
+                out.toAbsolutePath(), mc.gameDirectory.toPath().toAbsolutePath(), sb.length());
             if (this.minecraft != null && this.minecraft.player != null) {
                 // ⚠ 26.3 里 displayClientMessage(Component, boolean) 已改名：
                 //   聊天 = sendSystemMessage，动作栏 = sendOverlayMessage
