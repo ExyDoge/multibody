@@ -348,7 +348,7 @@ public final class PanelScreen extends Screen {
         //    属性组   7 行，用 ADV_MIN_VIEW_H 作为视口下限，多出来的靠滚动
         // 🔴 关键：属性组**不把全部内容算进卡片高度**——它自己滚动，
         //   否则内容越多卡片越高，又把屏幕撑爆（这正是之前压扁按钮的起因）。
-        int advWorldH = ADV_LABEL_H + ADV_STEP_H + ADV_GAP      // 残渣行
+        int advWorldH = ADV_STEP_H + ADV_GAP                    // 残渣行（标签内联，无额外 label 行）
             + (ADV_STEP_H + ADV_GAP) * 2;                       // 两排开关
         int advAttrH = ADV_MIN_VIEW_H;                          // 视口下限，不是内容全高
         int advH = Math.max(advWorldH, advAttrH)
@@ -1360,7 +1360,8 @@ public final class PanelScreen extends Screen {
         advTopY = advTop;
         int advLeftX = left + pad;
         int advRightX = advLeftX + ADV_LEFT_W + 10;
-        int advRightW = rightEdge - advRightX;
+        // 🔴 右栏宽度让出 8px 给滚动条（用户反馈：内容抵到滚动条）
+        int advRightW = rightEdge - advRightX - 8;
 
         place(advWorldTab, advLeftX, advTop, ADV_LEFT_W, advTabH);
         place(advAttrTab, advLeftX, advTop + advTabH + rowGap, ADV_LEFT_W, advTabH);
@@ -1377,15 +1378,15 @@ public final class PanelScreen extends Screen {
         debugY = advTop + availH + 6;
 
         // —— 世界行为：只有 3 行，原版尺寸永远装得下，不做滚动 ——
-        final int wLabH = lh;
-        int cxw = advRightX;
+        //   残渣行改成「标签在左、控件同排」（用户 2026-11-03：和第二页的显示逻辑对齐）
+        int cxw = advRightX + INLINE_LABEL_W;
         worldLabelY = advTop;
-        place(essenceMinus, cxw, advTop + wLabH, PM_W, st);
+        place(essenceMinus, cxw, advTop, PM_W, st);
         cxw += PM_W + 2;
-        place(essenceBox, cxw, advTop + wLabH, BOX_W, st);
+        place(essenceBox, cxw, advTop, BOX_W, st);
         cxw += BOX_W + 2;
-        place(essencePlus, cxw, advTop + wLabH, PM_W, st);
-        boolTopY = advTop + wLabH + st + gp;
+        place(essencePlus, cxw, advTop, PM_W, st);
+        boolTopY = advTop + st + gp;
         int boolW = (advRightW - 8) / 2;
         for (int e = 0; e < 4; e++) {
             int bx = advRightX + (e % 2) * (boolW + 8);
@@ -1741,35 +1742,6 @@ public final class PanelScreen extends Screen {
 
         super.extractRenderState(g, mouseX, mouseY, partialTick);
 
-        // 🔴 属性组滚动的「遮罩」
-        //   widget 是 super 画的，**不经过 drawAdvanced 的 scissor**——滚出视口的部分
-        //   会实打实画到视口外面（用户实测：上下都会残留几 tick）。
-        //   这里在 super 之后用**不透明**卡片底色把视口外的右栏区域盖掉。
-        //   ⚠ 必须用不透明色（0xFFxxxxxx），COLOR_BG 是 0xC8 半透明，盖不实。
-        // 玩法页滚动遮罩：widget 由 super 绘制，**不走 drawPlay 的 scissor**，
-        // 滚出视口的部分会画到视口外面。这里在 super 之后用不透明底色盖掉。
-        // 区域 = 视口底 → 关闭按钮上方（不覆盖按钮本身）。
-        if (tab == TAB_PLAY && playContentH > playViewH) {
-            int contentTopMask = top + padV + tabH + cPadV;
-            int viewBottom = contentTopMask + playViewH;
-            g.fill(left + pad, viewBottom, left + pw - pad, Math.min(top + ph - pad, viewBottom + 240), 0xFF101014);
-            g.fill(left + pad, contentTopMask - 1, left + pw - pad, contentTopMask, 0xFF101014);
-        }
-        if (tab == TAB_ADV && advGroup == ADV_GROUP_ATTR) {
-            int advRightX = left + pad + ADV_LEFT_W + 10;
-            int advRightW2 = left + pw - pad - advRightX;
-            int viewBottom = advTopY + attrViewH;
-            // 视口下方 → 调试模式按钮上方
-            int maskBottom = debugY - 4;
-            if (maskBottom > viewBottom) {
-                g.fill(advRightX, viewBottom, advRightX + advRightW2, maskBottom, 0xFF101014);
-            }
-            // 视口上方：内容区顶边到视口顶边之间也要盖（滚到中间时控件会顶出去）
-            int contentTopForMask = top + padV + tabH + cPadV;
-            if (advTopY > contentTopForMask) {
-                g.fill(advRightX, contentTopForMask, advRightX + advRightW2, advTopY, 0xFF101014);
-            }
-        }
     }
 
     private void drawStatus(GuiGraphicsExtractor g, int left, int pw, int y, int cx) {
@@ -1863,8 +1835,11 @@ public final class PanelScreen extends Screen {
         boolean random = s.intervalMaxSec() > s.intervalMinSec();
         int x = left + pad;
         // 滚动偏移（layout 时算，与控件坐标同源）
+        // ⚠ scissor 顶边必须用**未滚动的内容区顶边**，不能用滚动后的 y——
+        //   否则滚下去之后裁剪区上边界跟着下移，页签会被裁掉（用户实测图2）。
+        int viewTop = panelTop + padV + tabH + cPadV;
         y -= playScroll;
-        g.enableScissor(left + 1, y + playScroll, left + pw - 1, y + playScroll + playViewH);
+        g.enableScissor(left + 1, viewTop, left + pw - 1, viewTop + playViewH);
 
         // 行标签与行 y 一一对应（与 layoutWidgets 的累加顺序一致）
         label(g, "切换周期", x, y + controlH * 0);
@@ -1884,6 +1859,10 @@ public final class PanelScreen extends Screen {
         // 作用域说明：放在内容区下方，不与控件抢位置
         scopeBadge(g, "周期与死亡路线 = 存档（只影响这个世界）；顺序 / 冷却 / 预警 = 全局",
             x, y + controlH * 6 + 2, LEFT_BOTTOM);
+
+        g.disableScissor();
+        // 滚动条画在 scissor 外面，否则会被裁掉
+        drawScrollbar(g, left + pw - 6, viewTop, playViewH, playContentH, playScroll);
     }
 
     /**
@@ -1902,11 +1881,11 @@ public final class PanelScreen extends Screen {
         }
         int x = left + pad;
         int advRightX = x + ADV_LEFT_W + 10;
-        int advRightW = left + pw - pad - advRightX;
+        int advRightW = left + pw - pad - advRightX - 8;
 
         if (advGroup == ADV_GROUP_WORLD) {
-            // 标签与控件同排（残渣行）
-            g.text(this.font, "残渣存在", advRightX, worldLabelY + 6, COLOR_DIM);
+            // 标签与控件同排（残渣行，与玩法页一致）
+            g.text(this.font, "残渣存在时间", advRightX, worldLabelY + 6, COLOR_DIM);
         } else {
             // 🔴 属性组要滚动：文字层必须裁到视口内，否则会画到调试模式/关闭按钮上面。
             //   裁剪范围 = advTopY .. advTopY+attrViewH
@@ -1928,7 +1907,8 @@ public final class PanelScreen extends Screen {
             }
 
             g.disableScissor();
-            drawScrollbar(g, left + pw - pad - 3, advTopY, attrViewH, attrContentH, attrScroll);
+            // 滚动条画在卡片**内侧右边缘**——放到卡片外会超出屏幕（427 宽时 left+pw 已到边上）
+            drawScrollbar(g, left + pw - 6, advTopY, attrViewH, attrContentH, attrScroll);
         }
     }
 
