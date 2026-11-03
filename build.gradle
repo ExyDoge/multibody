@@ -32,12 +32,18 @@ loom {
     noIntermediateMappings()
 }
 
+// 仓库顺序 = 查询顺序。官方在前（全球用户都通），国内镜像垫底（国外用户查不到也无害，
+// 国内用户则在前几个超时后命中它）。反过来写会让国外用户每次都要等阿里云超时。
 repositories {
+    mavenCentral()
     maven {
-        name = 'Aliyun'
+        name = 'Fabric'
+        url = 'https://maven.fabricmc.net/'
+    }
+    maven {
+        name = 'Aliyun (fallback)'
         url = 'https://maven.aliyun.com/repository/public'
     }
-    mavenCentral()
 }
 
 // Loom 在 noIntermediateMappings 下仍要求 mappings 配置非空，合成一个空的 tiny 映射 jar

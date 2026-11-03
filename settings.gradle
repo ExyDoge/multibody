@@ -1,15 +1,16 @@
+// 顺序 = 查询顺序：官方在前，国内镜像垫底（见 build.gradle 的说明）
 pluginManagement {
     repositories {
         maven {
             name = 'Fabric'
             url = 'https://maven.fabricmc.net/'
         }
-        maven {
-            name = 'Aliyun'
-            url = 'https://maven.aliyun.com/repository/public'
-        }
         mavenCentral()
         gradlePluginPortal()
+        maven {
+            name = 'Aliyun (fallback)'
+            url = 'https://maven.aliyun.com/repository/public'
+        }
     }
 }
 
