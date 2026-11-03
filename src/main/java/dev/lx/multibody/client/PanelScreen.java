@@ -36,11 +36,11 @@ import java.util.List;
  */
 public final class PanelScreen extends Screen {
     /** 面板宽：从「最长一行内容能放下」反推，不靠猜 */
-    /** 面板宽基准（实际宽度由 {@link #resolveMetrics()} 按逻辑高度放大，上限 MAX_PANEL_W） */
+    /** 面板宽基准（固定值，不随分辨率放大） */
     private static final int PANEL_W_BASE = 420;
     private static final int MAX_PANEL_W = 560;
     private int panelW = 420;
-    /** 面板留白（紧凑档会缩小，见 resolveMetrics()） */
+    /** 面板留白（固定原版值） */
     private int pad = 14;
     /** 左侧标签列宽（"切换周期" 4 字 + 余量） */
     private int labelW = 72;
@@ -98,7 +98,7 @@ public final class PanelScreen extends Screen {
     private static final int ADV_GROUP_WORLD = 0;
     private static final int ADV_GROUP_ATTR = 1;
     /** 左栏分组按钮宽度 */
-    private static final int ADV_LEFT_W = 96;
+    private static final int ADV_LEFT_W = 84;
     /** 左栏分组按钮高度：比 stepH 高 4，两行之间才有空隙 */
     /** 左栏分组按钮高度：比 stepH 高 4，两行之间才有空隙 */
     private int advTabH = 24;
@@ -124,11 +124,8 @@ public final class PanelScreen extends Screen {
      * <p>**判准：空间不足时先压「行高」，不要只压「行距」**——行距压到 0 也省不出
      * 20px×6 的空间，而控件本身才是大头。
      */
-    private static final int COMPACT_STEP_H = 14;
     /** 紧凑档行距 */
-    private static final int COMPACT_GAP = 2;
     /** 紧凑档玩法页行高（标准是 controlH=26） */
-    private static final int COMPACT_CONTROL_H = 19;
     /** 当前右栏显示哪一组 */
     private int advGroup = ADV_GROUP_WORLD;
     /** 高级页右栏顶边（layout 时算，绘制共用） */
@@ -165,7 +162,6 @@ public final class PanelScreen extends Screen {
      * 只要卡片被压小，**玩法页的 6 行 × controlH 也一样会溢出**（只是用户先看到的是高级页）。
      * 所以紧凑档是**面板级**的开关，玩法页与高级页一起降级。
      */
-    private boolean compactUi;
     /**
      * 本帧的面板留白参数。紧凑档会一起缩小——**卡片边框本身也占高度**，
      * 高 GUI scale 下光压内容还不够（实测差 17px，全在边框里）。
@@ -326,8 +322,18 @@ public final class PanelScreen extends Screen {
      * <p>三页取最大值保证切页签时卡片不跳（连续性）；但每个值本身要算准。
      */
     private int[] geometry() {
-        // 🔴 先按逻辑分辨率定尺寸档（用户：scale 小时按钮太扁），再算高度
-        resolveMetrics();
+        // 🔴 尺寸一律用原版值（用户 2026-11-03 最终裁定：宁可滚动，不压缩控件）
+        stepH = VANILLA_STEP_H;
+        controlH = VANILLA_CONTROL_H;
+        btnH = VANILLA_BTN_H;
+        rowH = VANILLA_ROW_H;
+        rowLabelH = VANILLA_ROW_LABEL_H;
+        resetHintH = VANILLA_HINT_H;
+        pad = VANILLA_PAD;
+        rowGap = ADV_GAP;
+        advTabH = stepH + 4;
+        panelW = PANEL_W_BASE;
+        labelW = 72;
         MultibodyNetworking.StatePayload s = MultibodyClient.state();
         boolean active = s != null && s.active();
         int bodyRows = active ? s.bodies().size() : 1;
@@ -353,7 +359,7 @@ public final class PanelScreen extends Screen {
 
         // 高度 = 页签栏 + 内容 + 关闭按钮（紧跟内容，不再沉底）
         // ⚠ 这里用**标准档**的 chrome 算「理想高度」；实际档位由 layoutWidgets 的
-        //   resolveTier 决定，它会在装不下时把 chrome 与内容一起收。
+        //   全部用原版尺寸，装不下由各页的滚动逻辑消化。
         // ⚠ 必须与 layoutWidgets 的 contentH 公式**逐项相同**（标准档参数）：
         //   padV=pad / titleHV=14 / tabGapV=8 / cPadV=8 / btnGapV=10
         int ph = pad + 14 + tabH + 8 + contentH + 8 + btnH + 10 + pad;
@@ -1186,39 +1192,41 @@ public final class PanelScreen extends Screen {
     // ==================================================================
 
     /**
-     * **尺寸档**：只有两档——「原版尺寸」与「紧凑」。
+     * **全部页面统一原版尺寸**（2026-11-03 用户最终裁定）。
      *
-     * <p>🔴 历史教训（2026-11-03）：曾经做过「尺寸跟逻辑分辨率走」的六档，
-     * 逻辑高度越大按钮越高（14→18→22→24→28→32）。用户实测六遍后否决：
-     * 「guiScale=1/2/3/4 的时候按钮高度会相当大」「**参考原版 UI 尺寸，风险最小**。
-     * 6 的压扁是没办法，但其它相应的其实不需要拉高高度」。
+     * <p>历史：先做过「尺寸跟逻辑分辨率走的六档」，用户实测六遍后否决——
+     * 「参考原版 UI 尺寸，风险最小。6 的压扁是没办法，但其它相应的其实不需要拉高高度」。
+     * 随后做「原版 + 紧凑」两档，用户又补充：「另外两个面板也能改」，
+     * 即**状态页与玩法页也不必压扁，装不下就滚动**。
      *
-     * <p>根因：**文字高度是恒定的 9px**，不随逻辑分辨率变。按钮从 14 长到 32，
-     * 「按钮高 / 文字高」的比值就从 1.56x 涨到 3.56x —— 视觉上按钮越来越「胖」。
-     * 原版 20px 按钮配 9px 字（≈2.2x）是调好的比例，**不该按屏幕大小去改它**。
+     * <p>🔴 根因：**文字高度恒定 9px**，不随分辨率变。控件被压到 14px 时
+     * 「控件高 / 文字高」只剩 1.56x（原版是 2.2x），视觉上会「挤」。
+     * **判准：宁可让内容滚动，也不要压缩控件尺寸。**
      *
-     * <p>所以：**默认永远用原版尺寸**（20px），只有「逻辑高度装不下」时才掉到紧凑档
-     * （scale 6 这类极端情况，压扁是不得已）。
+     * <p>所以现在**没有任何尺寸档**——stepH/controlH/btnH 永远是原版值，
+     * 装不下由各页自己的滚动逻辑消化。
      */
-    private static final int[][] METRIC_TIERS = {
-        // {stepH, controlH, btnH, rowH, rowLabelH, resetHintH, pad}
-        {14, 19, 16, 11, 12, 10, 8},    // 0 紧凑：只有逻辑高度装不下时才用（scale 6）
-        {20, 26, 20, 13, 14, 11, 12},   // 1 原版尺寸：其余全部情况（scale 1~5）；pad 12 才能让 scale 5 也装下
-    };
+    private static final int VANILLA_STEP_H = 20;
+    private static final int VANILLA_CONTROL_H = 26;
+    private static final int VANILLA_BTN_H = 20;
+    private static final int VANILLA_ROW_H = 13;
+    private static final int VANILLA_ROW_LABEL_H = 14;
+    private static final int VANILLA_HINT_H = 11;
+    private static final int VANILLA_PAD = 14;
 
-    /**
-     * **高级页固定用原版尺寸**，不跟档位走（用户 2026-11-03 裁定）。
-     *
-     * <p>理由：高级页的两组内容性质不同——
-     * 「世界行为」只有 3 行，原版尺寸**永远装得下**，没必要为了塞进小屏而压扁它；
-     * 「属性」有 7 行，装不下时**用滚动**（照原版对话框的做法），而不是压扁。
-     * 压扁会让按钮和 9px 文字的比例失衡（1.56x），这才是「按钮显得怪」的根源。
-     */
+    // —— 高级页专用尺寸（用户 2026-11-03 裁定：世界行为永远装得下，属性组装不下就滚动）——
+    /** 高级页单行控件高：**固定原版 20px**，不参与任何降级 */
     private static final int ADV_STEP_H = 20;
+    /** 高级页行距 */
     private static final int ADV_GAP = 5;
+    /** 高级页标签行高 */
     private static final int ADV_LABEL_H = 14;
+    /** 高级页注脚行高 */
     private static final int ADV_HINT_H = 11;
-    /** 属性组的最小视口高度：低于它就没法用了，宁可让面板高一点 */
+    /**
+     * 属性组视口的下限高度。低于它就没法用了，宁可让卡片高一点。
+     * 118 ≈ 能显示 3.5 行（属性池 + 两排候选），刚好够看清自己在哪。
+     */
     private static final int ADV_MIN_VIEW_H = 118;
 
     /** 属性组的滚动偏移（0 = 顶部） */
@@ -1227,101 +1235,14 @@ public final class PanelScreen extends Screen {
     private int attrViewH;
     /** 属性组内容总高度（layout 时算） */
     private int attrContentH;
-
-    /** 本帧的「理想档」：由逻辑高度决定，装不下时再往下退。 */
-    private int metricTier = 1;
-
-    /**
-     * 按逻辑高度选出「理想档」的**上限**（实际档位由 {@link #resolveTier} 逐级下退）。
-     *
-     * <p>阈值不写死，直接由各档的**实际所需高度**反推：一档装得下就选它，
-     * 这样「阈值表」和「档位表」不会各说各话（本项目已因两处各算一遍栽过两次）。
-     */
-    private void resolveMetrics() {
-        int avail = this.height - 12;
-        metricTier = 0;
-        for (int t = METRIC_TIERS.length - 1; t >= 0; t--) {
-            if (tierNeed(t) <= avail) {
-                metricTier = t;
-                break;
-            }
-        }
-        // 面板宽度固定原值——原版 UI 的比例是调好的，不该按屏幕大小改（用户 2026-11-03 裁定）
-        panelW = PANEL_W_BASE;
-        labelW = 72;
-    }
-
-    /** 某一档在当前内容下需要多高（单具身体时估算，用于选档上限） */
-    private int tierNeed(int tier) {
-        int[] m = METRIC_TIERS[tier];
-        int st = m[0], ct = m[1], bh = m[2], rh = m[3], rl = m[4], hint = m[5], pd = m[6];
-        // ⚠ 用**最小行距**估算，不是标准行距：layoutWidgets 的 dynGap 会把富余摊开、
-        //   不足时压到 COMPACT_GAP。用标准行距估会低估容量，把本该用原版尺寸的屏幕误判到紧凑档
-        //   （scale 5 实测就差这 25px）。
-        int gp = COMPACT_GAP;
-        int statusH = 13 + 14 + rh + 8;
-        int playH = 6 * ct + 14;
-        // 🔴 高级页**固定用 ADV_* 常量**，不跟档位走（属性组自己滚动）。
-        //   这里必须与 geometry() 的算法逐项相同——两处各算一遍必然漂。
-        int advWorldH = ADV_LABEL_H + ADV_STEP_H + ADV_GAP + (ADV_STEP_H + ADV_GAP) * 2;
-        int advH = Math.max(advWorldH, ADV_MIN_VIEW_H) + ADV_GAP + ADV_STEP_H + 12;
-        int contentH = Math.max(Math.max(statusH, playH), advH);
-        boolean tight = tier == 0;
-        int cpad = tight ? 5 : 8;
-        int titleH = tight ? 12 : 14;
-        int tabGap = tight ? 6 : 8;
-        int btnGap = tight ? 6 : 10;
-        return pd + titleH + 22 + tabGap + contentH + cpad + bh + btnGap + pd;
-    }
-
-    /** 把某一档的尺寸写进字段（布局与绘制共用这一批字段） */
-    private void applyMetricTier(int tier) {
-        int[] m = METRIC_TIERS[Math.clamp(tier, 0, METRIC_TIERS.length - 1)];
-        stepH = m[0];
-        controlH = m[1];
-        btnH = m[2];
-        rowH = m[3];
-        rowLabelH = m[4];
-        resetHintH = m[5];
-        pad = m[6];
-        rowGap = Math.max(COMPACT_GAP, stepH / 4);   // 行距跟着行高走
-        advTabH = stepH + 4;
-    }
+    /** 玩法页滚动偏移 / 视口高度 / 内容总高 */
+    private int playScroll;
+    private int playViewH;
+    private int playContentH;
+    /** 卡片顶边（layout 时缓存，视口判据要用） */
+    private int panelTop;
 
     /**
-     * **面板级档位求解**：从理想档开始**逐级下退**，取第一个装得下的。
-     *
-     * <p>🔴 为什么必须整块面板一起算：三页共用同一块卡片高度（用户要求「切页签时卡片不跳」），
-     * 卡片被压小时**每一页都会溢出**，不只是用户先注意到的那一页。
-     * 早期只在高级页内部降级，结果 guiScale=6 时「恢复默认」和「关闭」叠在一起。
-     *
-     * <p>🔴 为什么是「逐级下退」而不是「标准 / 紧凑」两档：两档时 scale 5 这种
-     * 「标准档差一点、紧凑档空一大截」的分辨率会被一刀切到紧凑档，按钮又变小了——
-     * 正好和用户「scale 小时按钮该大一点」的诉求相反。多档才能贴着空间走。
-     */
-    private void resolveTier(int ph) {
-        // 从理想档往下退，第一个装得下的就用它。tierNeed 与 applyMetricTier 共用同一张表，
-        // 所以「判据」与「实际尺寸」不可能各说各话。
-        int avail = this.height - 12;
-        int pick = 0;
-        for (int t = metricTier; t >= 0; t--) {
-            if (tierNeed(t) <= avail) {
-                pick = t;
-                break;
-            }
-        }
-        applyMetricTier(pick);
-        boolean tight = pick == 0;
-        compactUi = tight;
-        padV = pad;
-        cPadV = tight ? 5 : 8;
-        titleHV = tight ? 12 : 14;
-        tabGapV = tight ? 6 : 8;
-        btnGapV = tight ? 6 : 10;
-    }
-
-    /**
-     * 按当前几何摆好 widget。    /**
      * 按当前几何摆好 widget。
      * ⚠ 必须能被 {@link #onState()} 再调一次：{@code init()} 跑的时候状态快照往往还没到
      * （空态卡片矮），等状态到货卡片变高，按钮若停在旧位置就会飘到卡片外面。
@@ -1329,11 +1250,16 @@ public final class PanelScreen extends Screen {
     private void layoutWidgets() {
         int[] geo = geometry();
         int left = geo[0], top = geo[1], pw = geo[2], ph = geo[3];
+        panelTop = top;
         int inner = pw - pad * 2;
         int gap = 4;
 
-        // 🔴 先定档位，再排版：所有页共用同一块卡片高度，必须一起决定用标准还是紧凑尺寸。
-        resolveTier(ph);
+        // 🔴 不再有档位：chrome 固定用标准值
+        padV = pad;
+        cPadV = 8;
+        titleHV = 14;
+        tabGapV = 8;
+        btnGapV = 10;
 
         // 页签
         int tabW = (inner - gap * 2) / 3;
@@ -1360,7 +1286,16 @@ public final class PanelScreen extends Screen {
         // 布局铁律（1.9.0 实测「字体溢出」后重定）：所有控件从 x0 起**顺序累加**，
         // 每段宽度都是常量（SEG_W / PM_W / VAL_W），绝不用「x0 + 魔法偏移」——
         // 那种写法在文案或字号变化后会立刻撞在一起。
-        int y = contentTop;
+        // —— 玩法页滚动（用户 2026-11-03：另外两个面板也能改，不必压扁）——
+        //   6 行 × 原版 26px = 156，加上底部说明 170；高 scale 下装不下就滚。
+        int playAvailH = Math.max(60, closeY - 8 - contentTop);
+        playViewH = playAvailH;
+        playContentH = 6 * controlH + 14;
+        int maxPlayScroll = Math.max(0, playContentH - playViewH);
+        playScroll = Math.clamp(playScroll, 0, maxPlayScroll);
+        int playTop = contentTop - playScroll;
+
+        int y = playTop;
         int x0 = left + pad + labelW;
         int rightEdge = left + pw - pad;
 
@@ -1651,7 +1586,8 @@ public final class PanelScreen extends Screen {
         }
         for (AbstractWidget w : tabPlayWidgets) {
             w.visible = tab == TAB_PLAY
-                && (randomMode || !isRandomOnlyWidget(w));
+                && (randomMode || !isRandomOnlyWidget(w))
+                && inPlayViewport(w);
         }
         for (AbstractWidget w : tabAdvWidgets) {
             if (tab != TAB_ADV) {
@@ -1671,6 +1607,19 @@ public final class PanelScreen extends Screen {
                 w.visible = true;
             }
         }
+    }
+
+    /**
+     * 控件是否完整落在玩法页的视口内（滚动裁剪用）。
+     * ⚠ 判据必须与 drawPlay 的 scissor 范围一致。
+     */
+    private boolean inPlayViewport(AbstractWidget w) {
+        if (tab != TAB_PLAY) {
+            return true;
+        }
+        int topY = panelTop + padV + tabH + cPadV;
+        int bottomY = topY + playViewH;
+        return w.getY() >= topY && w.getY() + w.getHeight() <= bottomY;
     }
 
     /**
@@ -1791,6 +1740,36 @@ public final class PanelScreen extends Screen {
         }
 
         super.extractRenderState(g, mouseX, mouseY, partialTick);
+
+        // 🔴 属性组滚动的「遮罩」
+        //   widget 是 super 画的，**不经过 drawAdvanced 的 scissor**——滚出视口的部分
+        //   会实打实画到视口外面（用户实测：上下都会残留几 tick）。
+        //   这里在 super 之后用**不透明**卡片底色把视口外的右栏区域盖掉。
+        //   ⚠ 必须用不透明色（0xFFxxxxxx），COLOR_BG 是 0xC8 半透明，盖不实。
+        // 玩法页滚动遮罩：widget 由 super 绘制，**不走 drawPlay 的 scissor**，
+        // 滚出视口的部分会画到视口外面。这里在 super 之后用不透明底色盖掉。
+        // 区域 = 视口底 → 关闭按钮上方（不覆盖按钮本身）。
+        if (tab == TAB_PLAY && playContentH > playViewH) {
+            int contentTopMask = top + padV + tabH + cPadV;
+            int viewBottom = contentTopMask + playViewH;
+            g.fill(left + pad, viewBottom, left + pw - pad, Math.min(top + ph - pad, viewBottom + 240), 0xFF101014);
+            g.fill(left + pad, contentTopMask - 1, left + pw - pad, contentTopMask, 0xFF101014);
+        }
+        if (tab == TAB_ADV && advGroup == ADV_GROUP_ATTR) {
+            int advRightX = left + pad + ADV_LEFT_W + 10;
+            int advRightW2 = left + pw - pad - advRightX;
+            int viewBottom = advTopY + attrViewH;
+            // 视口下方 → 调试模式按钮上方
+            int maskBottom = debugY - 4;
+            if (maskBottom > viewBottom) {
+                g.fill(advRightX, viewBottom, advRightX + advRightW2, maskBottom, 0xFF101014);
+            }
+            // 视口上方：内容区顶边到视口顶边之间也要盖（滚到中间时控件会顶出去）
+            int contentTopForMask = top + padV + tabH + cPadV;
+            if (advTopY > contentTopForMask) {
+                g.fill(advRightX, contentTopForMask, advRightX + advRightW2, advTopY, 0xFF101014);
+            }
+        }
     }
 
     private void drawStatus(GuiGraphicsExtractor g, int left, int pw, int y, int cx) {
@@ -1883,6 +1862,9 @@ public final class PanelScreen extends Screen {
         MultibodyNetworking.GlobalView gv = s.global();
         boolean random = s.intervalMaxSec() > s.intervalMinSec();
         int x = left + pad;
+        // 滚动偏移（layout 时算，与控件坐标同源）
+        y -= playScroll;
+        g.enableScissor(left + 1, y + playScroll, left + pw - 1, y + playScroll + playViewH);
 
         // 行标签与行 y 一一对应（与 layoutWidgets 的累加顺序一致）
         label(g, "切换周期", x, y + controlH * 0);
@@ -2051,8 +2033,6 @@ public final class PanelScreen extends Screen {
           .append(", \"h\": ").append(geo[3])
           .append("},\n");
         sb.append("  \"tab\": ").append(tab).append(",\n");
-        sb.append("  \"compactUi\": ").append(compactUi).append(",\n");
-        sb.append("  \"metricTier\": ").append(metricTier).append(",\n");
         sb.append("  \"widgets\": [\n");
 
         boolean first = true;
@@ -2139,6 +2119,19 @@ public final class PanelScreen extends Screen {
      */
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        // 玩法页：6 行装不下时滚动
+        if (tab == TAB_PLAY) {
+            int maxScroll = Math.max(0, playContentH - playViewH);
+            if (maxScroll > 0) {
+                int next = Math.clamp(playScroll - (int) Math.round(scrollY * controlH), 0, maxScroll);
+                if (next != playScroll) {
+                    playScroll = next;
+                    layoutWidgets();
+                    applyTabVisible();
+                }
+                return true;
+            }
+        }
         if (tab == TAB_ADV && advGroup == ADV_GROUP_ATTR) {
             int maxScroll = Math.max(0, attrContentH - attrViewH);
             if (maxScroll > 0) {
@@ -2146,7 +2139,11 @@ public final class PanelScreen extends Screen {
                     attrScroll - (int) Math.round(scrollY * ADV_STEP_H), 0, maxScroll);
                 if (next != attrScroll) {
                     attrScroll = next;
+                    // 🔴 只 relayout 不刷 visible → 滚出视口的控件会「还能看见几 tick」，
+                    //   因为它们的位置已经移出去、但 visible 还停在 true（用户实测：上下都会残留）。
+                    //   applyTabVisible 是 visible 的唯一出口，这里必须跟着调。
                     layoutWidgets();
+                    applyTabVisible();
                 }
                 return true;
             }
